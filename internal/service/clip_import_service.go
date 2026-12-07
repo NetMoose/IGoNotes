@@ -249,6 +249,9 @@ func (s *ClipImportService) importDestinationLocked(ctx context.Context, m model
 		return fail(err)
 	}
 	record.State, record.Result, record.Error = repository.ClipImportSucceeded, result, nil
+	if snapshot.Active && s.notes.search != nil {
+		s.notes.search.savedLocked(record.NotePath, m.Markdown)
+	}
 	return publicClipImport(record), false, nil
 }
 

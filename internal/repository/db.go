@@ -165,6 +165,10 @@ var migrations = []migration{
 			WHERE state IN ('prepared', 'publishing', 'recovery_required');
 		`,
 	},
+	{
+		version: 6,
+		sql:     searchSchema,
+	},
 }
 
 // InitDB инициализирует подключение к SQLite и создает таблицы
@@ -178,6 +182,21 @@ func InitDB(dbPath string) (*sql.DB, error) {
 	for index, migration := range migrations {
 		if migration.version != index+1 {
 			return nil, fmt.Errorf("invalid schema migration history: migration version %d at position %d", migration.version, index+1)
+		}
+	}
+
+	// The derived search tables contain complete note bodies. Protect the file
+	// before SQLite opens it; new journal/WAL files inherit its permission bits.
+	file, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to protect database: %w", err)
+	}
+	if err = errors.Join(file.Chmod(0600), file.Close()); err != nil {
+		return nil, fmt.Errorf("failed to protect database: %w", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Chmod(dbPath+suffix, 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("failed to protect database sidecar: %w", err)
 		}
 	}
 

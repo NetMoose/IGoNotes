@@ -133,6 +133,8 @@ func runServer(ctx context.Context, args []string) (returnErr error) {
 	if err := clipImportService.RecoverLocal(ctx); err != nil {
 		return gitLifecycleError("восстановить импорт Clipper", err)
 	}
+	searchService := service.NewSearchService(noteService, repository.NewSearchRepository(db), clipImportRepo)
+	defer searchService.Close()
 	if err := gitManager.Start(); err != nil {
 		return gitLifecycleError("запустить менеджер Git", err)
 	}
@@ -169,6 +171,7 @@ func runServer(ctx context.Context, args []string) (returnErr error) {
 	spaHandler := handlers.NewSPAHandler(distFS)
 
 	router := handlers.NewRouter(noteHandler, settingsHandler, settingsService, spaHandler)
+	handlers.RegisterSearchRoutes(router, handlers.NewSearchHandler(searchService), settingsService)
 	handlers.RegisterClipperConnectionRoutes(router, clipperConnectionHandler, settingsService)
 	handlers.RegisterClipImportManagementRoutes(router, handlers.NewClipImportManagementHandler(clipImportService), settingsService)
 	handlers.RegisterClipperDiscoveryRoutes(router, clipperDiscoveryHandler, clipperConnectionService, settingsService)

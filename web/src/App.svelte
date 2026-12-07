@@ -1,7 +1,7 @@
 <script>
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
 
-  import { deleteNote, getConfig, getGitStatus, getNote, renameNote, resumeGit, saveNote, switchBase, syncGit } from './lib/api.js'
+  import { locateSearchResult, deleteNote, getConfig, getGitStatus, getNote, renameNote, resumeGit, saveNote, switchBase, syncGit } from './lib/api.js'
   import { openSettingsSafely, switchBaseSafely } from './lib/app-transitions.js'
   import { activeBase } from './lib/base-draft.js'
   import StaleNoteDialog from './lib/StaleNoteDialog.svelte'
@@ -11,6 +11,8 @@
   import { createGitStatusPoller } from './lib/git/git-status-poller.js'
   import NotesWorkspace from './lib/NotesWorkspace.svelte'
   import SettingsWorkspace from './lib/settings/SettingsWorkspace.svelte'
+  import SearchWorkspace from './lib/SearchWorkspace.svelte'
+  import { sourceRangeToEditor } from './lib/search.js'
   import SetupWizard from './lib/setup/SetupWizard.svelte'
 
   let screen = $state('loading')
@@ -31,6 +33,7 @@
   let gitActionErrors = $state({})
   let staleNote = $state(null)
   let stalePending = $state(false)
+  let searchError = $state('')
   let acceptedGitOperation = $state(null)
 
   let saveTimer = null
@@ -563,6 +566,53 @@
     }
   }
 
+  async function openSearch() {
+    const transition = beginTransition()
+    searchError = ''
+    try {
+      await flushWorkspace()
+      if (mounted && !conflictWorkspaceActive) {
+        notesWorkspace?.rememberSearchPosition?.()
+        screen = 'search'
+      }
+    } catch (error) {
+      showSaveError(error)
+    } finally {
+      endTransition(transition)
+    }
+  }
+
+  async function openSearchResult(item, query, scope) {
+    const token = ++noteRequestToken
+    const base = currentBase
+    const transition = beginTransition()
+    let transitionEnded = false
+    searchError = ''
+    try {
+      await flushWorkspace()
+      if (!mounted || token !== noteRequestToken || currentBase !== base || conflictWorkspaceActive) return
+      const result = await locateSearchResult({ q: query, scope, id: item.id })
+      if (!mounted || token !== noteRequestToken || currentBase !== base || screen !== 'search' || conflictWorkspaceActive) return
+      if (result.id !== item.id) throw new Error('Результат поиска изменился')
+      sourceRangeToEditor(result.content, result.first_match)
+      await flushWorkspace()
+      if (!mounted || token !== noteRequestToken || currentBase !== base || screen !== 'search' || conflictWorkspaceActive) return
+      if (activeNote?.id !== result.id || noteRevision !== result.revision || markdownContent !== result.content) {
+        applyLoadedNote({ id: result.id, name: result.name }, result)
+      }
+      screen = 'editor'
+      // Make the destination focusable before CodeMirror restores selection.
+      endTransition(transition)
+      transitionEnded = true
+      await tick()
+      await notesWorkspace?.selectSearchMatch?.(result.content, result.first_match)
+    } catch (error) {
+      if (mounted && token === noteRequestToken) searchError = errorMessage(error, 'Не удалось открыть результат')
+    } finally {
+      if (!transitionEnded) endTransition(transition)
+    }
+  }
+
   async function openSettings() {
     const transition = beginTransition()
     try {
@@ -695,7 +745,7 @@
     </main>
   {:else if screen === 'setup'}
     <SetupWizard {config} onComplete={finishSetup} />
-  {:else if screen === 'editor'}
+  {:else if screen === 'editor' || screen === 'search'}
     {#if conflictWorkspaceActive}
       <GitConflictWorkspace
         base={currentBase}
@@ -707,6 +757,7 @@
       />
     {:else}
       <NotesWorkspace
+        visible={screen === 'editor'}
         bind:this={notesWorkspace}
         {activeNote}
         bind:content={markdownContent}
@@ -722,6 +773,7 @@
         onRenameNote={renameNode}
         onDeleteNote={deleteNode}
         onSave={saveNow}
+        onOpenSearch={openSearch}
         onOpenSettings={openSettings}
         onGitSync={runGitSync}
         onResumeGit={resumeGitSync}
@@ -740,6 +792,15 @@
       onGitSync={runGitSync}
       onGitRefresh={refreshGitStatuses}
     />
+  {/if}
+
+  {#if currentBase}
+      {#key currentBase?.path}
+        <div hidden={screen !== 'search' || conflictWorkspaceActive} inert={screen !== 'search' || conflictWorkspaceActive}>
+          <SearchWorkspace active={screen === 'search' && !conflictWorkspaceActive} baseName={currentBase?.name ?? ''} busy={transitioning} error={searchError}
+            onBack={async () => { noteRequestToken += 1; screen = 'editor'; await tick(); notesWorkspace?.restoreSearchPosition?.(); notesWorkspace?.focusSearch?.() }} onSelect={openSearchResult} />
+        </div>
+      {/key}
   {/if}
 </div>
 

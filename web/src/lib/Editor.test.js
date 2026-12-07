@@ -59,6 +59,18 @@ describe('Editor image uploads', () => {
     vi.restoreAllMocks()
   })
 
+  it('selects raw UTF-16 search matches in the real editor, including the already open document', async () => {
+    const source = '😀\r\nПривет\r\nмир'
+    const { component, container } = render(Editor, { noteId: 'same.md', content: source })
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Предварительный просмотр' }))
+    await component.selectSearchMatch(source, { from: 4, to: 10 })
+    await waitFor(() => expect(window.getSelection().toString()).toBe('Привет'))
+    expect(container.querySelector('.cm-editor')).toBeVisible()
+    await component.selectSearchMatch(source, { from: 12, to: 15 })
+    await waitFor(() => expect(window.getSelection().toString()).toBe('мир'))
+  })
+
   it('keeps concurrent image uploads in insertion order when they resolve out of order', async () => {
     const user = userEvent.setup()
     const firstUpload = deferred()

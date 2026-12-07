@@ -68,6 +68,12 @@ func (v ClipImportRecord) Version() ClipImportVersion { return ClipImportVersion
 
 type ClipImportRepository struct{ db *sql.DB }
 
+func (r *ClipImportRepository) HasUnfinishedAt(ctx context.Context, base, path string) (bool, error) {
+	var found bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM clip_imports WHERE base_path=? AND note_path=? AND state IN ('prepared','publishing','recovery_required'))`, base, path).Scan(&found)
+	return found, err
+}
+
 func NewClipImportRepository(db *sql.DB) *ClipImportRepository { return &ClipImportRepository{db: db} }
 
 const clipImportColumns = `import_id, request_digest, base_name, base_path, root_identity,

@@ -80,6 +80,9 @@ func (s *NoteService) SaveNote(request model.SaveNoteRequest) (model.SaveNoteRes
 	if err := s.baseRoot.WriteFile(rootPath(cleanID), content, 0644); err != nil {
 		return model.SaveNoteResponse{}, normalizeRootError(err)
 	}
+	if s.search != nil {
+		s.search.savedLocked(cleanID, request.Content)
+	}
 
 	return model.SaveNoteResponse{Status: "saved", Revision: noteRevision(content)}, nil
 }

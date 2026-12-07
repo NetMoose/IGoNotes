@@ -65,6 +65,7 @@ type NoteService struct {
 	beforeReadLock   func()
 	beforeCreateLock func()
 	beforeRename     func()
+	search           *SearchService
 }
 
 // NewNoteService создает новый экземпляр NoteService
@@ -105,6 +106,9 @@ func (s *NoteService) SyncFS() error {
 	defer s.baseMu.Unlock()
 
 	err := s.replaceIndexLocked()
+	if s.search != nil && err == nil {
+		s.search.refreshLocked()
+	}
 	if err != nil {
 		s.once.Do(func() {
 			s.initialSyncErr = err
@@ -194,8 +198,12 @@ func (s *NoteService) persistConfig(expectedPath string, store ConfigStore, next
 	if err := store.Save(&config); err != nil {
 		return true, err
 	}
+	pathChanged := s.conflictBasePath != canonicalExpected
 	s.basePath = canonicalExpected
 	s.conflictBasePath = canonicalExpected
+	if pathChanged && s.search != nil {
+		s.search.activateLocked()
+	}
 	return true, nil
 }
 
@@ -362,6 +370,9 @@ func (s *NoteService) publishBaseSwitchLocked(candidate *baseSwitchCandidate) {
 		s.closeErr = errors.Join(s.closeErr, oldRoot.Close())
 	}
 	s.publishCompleteIndexLocked()
+	if s.search != nil {
+		s.search.activateLocked()
+	}
 }
 
 func (s *NoteService) publishCompleteIndexLocked() {
@@ -778,6 +789,9 @@ func (s *NoteService) CreateNode(parentID, name, nodeType string) (*model.NoteNo
 		return nil, err
 	}
 
+	if s.search != nil {
+		s.search.pathsLocked(relPath)
+	}
 	return node, nil
 }
 
@@ -803,7 +817,11 @@ func (s *NoteService) DeleteNode(id string) error {
 		return normalizeRootError(err)
 	}
 
-	return s.repo.DeleteNode(cleanID)
+	err = s.repo.DeleteNode(cleanID)
+	if s.search != nil {
+		s.search.pathsLocked(cleanID)
+	}
+	return err
 }
 
 // RenameNode переименовывает файл или папку
@@ -873,7 +891,11 @@ func (s *NoteService) RenameNode(id, newName string) error {
 	}
 
 	// Синхронизируем ФС с БД, чтобы обновились все пути (особенно важно для папок, т.к. пути детей меняются)
-	return s.replaceIndexLocked()
+	err = s.replaceIndexLocked()
+	if s.search != nil {
+		s.search.pathsLocked(cleanID, newPath)
+	}
+	return err
 }
 
 // SaveAsset сохраняет загруженный файл в директорию assets/images и возвращает его относительный путь

@@ -420,6 +420,9 @@ func sameConflictIdentity(left, right conflictPathResolution) bool {
 func (s *SettingsService) publishConfigLocked(next model.Config, conflicts conflictReconciliationSnapshot) {
 	s.invalidateClipperBindingsLocked(next)
 	s.config = cloneConfig(next)
+	if notes, ok := s.notes.(*NoteService); ok {
+		notes.pruneSearch(next)
+	}
 	for _, entry := range conflicts.entriesToClear {
 		s.coordinator.clearConflictForIdentity(entry.path, entry.info)
 	}

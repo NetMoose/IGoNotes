@@ -92,7 +92,7 @@ func validConflictAbortRequest(base ConfiguredBase, operation Operation) bool {
 }
 
 func (s *Service) conflictAbortPaths(ctx context.Context, path, localOID string) ([]string, error) {
-	result, err := s.runLocal(ctx, path, true, "diff", "--name-only", "-z", localOID, "--")
+	result, err := s.runLocal(ctx, path, true, "diff", "--name-only", "-z", "--no-renames", localOID, "--")
 	if err != nil {
 		return nil, ErrRecoveryRequired
 	}

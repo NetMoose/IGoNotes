@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { EditorState, EditorSelection } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
   import { defaultKeymap } from '@codemirror/commands';
@@ -11,6 +11,7 @@
   import { markedHighlight } from 'marked-highlight';
   import hljs from 'highlight.js';
   import { uploadAsset } from './api.js';
+  import { sourceRangeToEditor } from './search.js';
   import { resolveImagePath } from './imagePath.js';
 
   const marked = new Marked(markedHighlight({
@@ -28,6 +29,8 @@
   let uploadId = 0;
   const pendingUploads = new Set();
   let mode = $state('edit');
+  let previewContainer;
+  let searchReturn;
   let fileInput = $state();
   let showHeadingMenu = $state(false);
   let showCodeMenu = $state(false);
@@ -39,6 +42,34 @@
   let linkText = $state('');
   let linkUrl = $state('');
   let linkRange = $state(null);
+
+  export function rememberSearchPosition() {
+    if (!editorView) return;
+    searchReturn = {
+      doc: editorView.state.doc,
+      selection: editorView.state.selection,
+      scroll: editorView.scrollSnapshot(),
+      previewTop: previewContainer?.scrollTop ?? 0,
+    };
+  }
+
+  export function restoreSearchPosition() {
+    const saved = searchReturn;
+    searchReturn = null;
+    if (!saved || !editorView || saved.doc !== editorView.state.doc) return;
+    editorView.dispatch({ selection: saved.selection, effects: saved.scroll });
+    if (previewContainer) previewContainer.scrollTop = saved.previewTop;
+  }
+
+  export async function selectSearchMatch(source, range) {
+    searchReturn = null;
+    const selection = sourceRangeToEditor(source, range);
+    mode = 'edit';
+    await tick();
+    if (!editorView) return;
+    editorView.dispatch({ selection, scrollIntoView: true });
+    editorView.focus();
+  }
 
   function focusInput(node) {
     requestAnimationFrame(() => node.focus());
@@ -616,7 +647,7 @@
     
     {#if mode === 'preview'}
       {#key noteId}
-        <div class="absolute inset-0 overflow-y-auto p-6 bg-white" onclick={handlePreviewClick} role="presentation">
+        <div bind:this={previewContainer} class="absolute inset-0 overflow-y-auto p-6 bg-white" onclick={handlePreviewClick} role="presentation">
           <article class="prose max-w-4xl mx-auto">
             {@html renderMarkdown(content)}
           </article>

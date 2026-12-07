@@ -1,9 +1,15 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import Modal from './Modal.svelte';
   import { getNotes, syncNotes, createNote } from './api.js';
 
-  let { onSelect, onRename, onDelete, onOpenSettings, settingsDisabled = false } = $props();
+  let { openedNoteId = null, onSelect, onRename, onDelete, onOpenSettings, onOpenSearch, settingsDisabled = false } = $props();
+
+  let searchButton;
+  let treeContainer;
+  let initialLoad;
+
+  export function focusSearch() { searchButton?.focus(); }
 
   let nodes = $state([]);
   let activeId = $state(null);
@@ -101,6 +107,43 @@
     return loadTree();
   }
 
+  function findNote(nodeList, id, ancestors = []) {
+    for (const node of nodeList) {
+      if (node.id === id) return { node, ancestors };
+      if (node.type === 'dir' && node.children) {
+        const found = findNote(node.children, id, [...ancestors, node]);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  export async function revealNote(id, refreshMissing = false) {
+    await initialLoad;
+    if (!mounted || !id || openedNoteId !== id) return;
+    let found = findNote(nodes, id);
+    // Search may find a newly indexed note before the sidebar has refreshed.
+    if (!found && refreshMissing) {
+      await loadTree();
+      if (!mounted || openedNoteId !== id) return;
+      found = findNote(nodes, id);
+    }
+    if (!found) return;
+    for (const folder of found.ancestors) {
+      folder.open = true;
+      openFolders.add(folder.id);
+    }
+    activeId = id;
+    activeName = found.node.name;
+    activeFolderId = found.node.parent_id || found.ancestors.at(-1)?.id || null;
+    await tick();
+    if (!mounted || openedNoteId !== id) return;
+    const row = [...treeContainer.querySelectorAll('[data-note-id]')]
+      .find(element => element.dataset.noteId === id);
+    row?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
+
   async function syncTree() {
     if (!mounted) return;
     const generation = startRefresh();
@@ -117,7 +160,7 @@
 
   onMount(() => {
     mounted = true;
-    loadTree();
+    initialLoad = loadTree();
   });
 
   onDestroy(() => {
@@ -286,6 +329,9 @@
       <button onclick={openDeleteModal} disabled={!activeId} aria-label="Удалить выбранное" class="flex-1 flex justify-center items-center bg-white border border-gray-300 rounded p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 disabled:opacity-50 disabled:hover:text-red-500 disabled:hover:bg-white transition-colors shadow-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" title="Удалить выбранное">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
       </button>
+      <button bind:this={searchButton} type="button" onclick={onOpenSearch} disabled={settingsDisabled} aria-label="Открыть поиск" title="Поиск" class="flex-1 flex justify-center items-center bg-white border border-gray-300 rounded p-1.5 text-gray-600 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      </button>
       <button type="button" onclick={onOpenSettings} disabled={settingsDisabled} aria-label="Открыть настройки" class="flex-1 flex justify-center items-center bg-white border border-gray-300 rounded p-1.5 text-gray-600 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-50 disabled:hover:text-gray-600 disabled:hover:bg-white transition-colors shadow-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" title="Настройки">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.4 15a1.7 1.7 0 00.34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 00-1.88-.34 1.7 1.7 0 00-1.03 1.56V21h-4v-.08A1.7 1.7 0 008.97 19.4a1.7 1.7 0 00-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.52-1H3v-4h.08A1.7 1.7 0 004.6 8.97a1.7 1.7 0 00-.34-1.88l-.06-.06L7.03 4.2l.06.06A1.7 1.7 0 008.97 4.6 1.7 1.7 0 0010 3.08V3h4v.08a1.7 1.7 0 001.03 1.52 1.7 1.7 0 001.88-.34l.06-.06 2.83 2.83-.06.06a1.7 1.7 0 00-.34 1.88A1.7 1.7 0 0020.92 10H21v4h-.08A1.7 1.7 0 0019.4 15z"></path></svg>
       </button>
@@ -298,10 +344,12 @@
     {/if}
   </div>
   
-  <div class="flex-1 overflow-y-auto p-2 text-sm text-gray-700" onclick={handleContainerClick} role="presentation" aria-busy={isRefreshing}>
+  <div bind:this={treeContainer} class="flex-1 overflow-y-auto p-2 text-sm text-gray-700" onclick={handleContainerClick} role="presentation" aria-busy={isRefreshing}>
     {#snippet treeNode(node)}
       <li class="py-0.5">
-        <button type="button" class="w-full flex items-center gap-1 cursor-pointer hover:bg-gray-200 p-1.5 rounded transition-colors text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 {activeId === node.id ? 'bg-blue-100 text-blue-800' : ''}"
+        <button type="button" class="w-full flex items-center gap-1 cursor-pointer hover:bg-gray-200 p-1.5 rounded transition-colors text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 {openedNoteId === node.id ? 'bg-blue-100 text-blue-800 font-semibold' : activeId === node.id ? 'bg-gray-200 text-gray-800' : ''}"
+             aria-current={openedNoteId === node.id ? 'page' : undefined}
+             data-note-id={node.id}
              onclick={(e) => handleSelect(node, e)}>
           {#if node.type === 'dir'}
             <svg class="w-4 h-4 text-blue-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">

@@ -933,7 +933,7 @@ func (s *Service) stagedChanges(ctx context.Context, path string) (bool, error) 
 }
 
 func (s *Service) stagedPaths(ctx context.Context, path string) ([]string, error) {
-	result, err := s.connectRunLocal(ctx, path, true, "diff", "--cached", "--name-only", "-z")
+	result, err := s.connectRunLocal(ctx, path, true, "diff", "--cached", "--name-only", "-z", "--no-renames")
 	if err != nil {
 		return nil, err
 	}
