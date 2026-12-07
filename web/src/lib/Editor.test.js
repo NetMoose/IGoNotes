@@ -223,6 +223,13 @@ describe('Editor preview image paths and frontmatter', () => {
     return result
   }
 
+  it('previews multi-megabyte embedded images without overflowing the Markdown parser', async () => {
+    const uri = 'data:image/gif;base64,' + 'Ab+/'.repeat(2 * 1024 * 1024)
+    const { container } = await preview('![large](' + uri + ')\n\n# After the image')
+    expect(container.querySelector('article img')).toHaveAttribute('src', uri)
+    expect(container.querySelector('article h1')).toHaveTextContent('After the image')
+  }, 20000)
+
   it('resolves nested images, legacy uploads and wiki links without changing external URLs', async () => {
     const { container } = await preview([
       '![clip](../../assets/images/clip.png)',

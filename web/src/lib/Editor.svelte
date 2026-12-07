@@ -13,6 +13,7 @@
   import { uploadAsset } from './api.js';
   import { sourceRangeToEditor } from './search.js';
   import { resolveImagePath } from './imagePath.js';
+  import { parsePreviewMarkdown } from './parsePreviewMarkdown.js';
 
   const marked = new Marked(markedHighlight({
     langPrefix: 'hljs language-',
@@ -413,7 +414,7 @@
       return `![${parts[0].trim()}](/api/raw?path=${urlPath})`;
     });
 
-    let html = marked.parse(processedMd);
+    let html = parsePreviewMarkdown(marked, processedMd);
     
     // Убираем атрибут disabled у чекбоксов, чтобы они стали кликабельными
     html = html.replace(/<input([^>]*)disabled([^>]*)>/g, '<input$1$2>');
