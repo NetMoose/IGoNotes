@@ -59,6 +59,18 @@ describe('Editor image uploads', () => {
     vi.restoreAllMocks()
   })
 
+  it('selects raw UTF-16 search matches in the real editor, including the already open document', async () => {
+    const source = '😀\r\nПривет\r\nмир'
+    const { component, container } = render(Editor, { noteId: 'same.md', content: source })
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Предварительный просмотр' }))
+    await component.selectSearchMatch(source, { from: 4, to: 10 })
+    await waitFor(() => expect(window.getSelection().toString()).toBe('Привет'))
+    expect(container.querySelector('.cm-editor')).toBeVisible()
+    await component.selectSearchMatch(source, { from: 12, to: 15 })
+    await waitFor(() => expect(window.getSelection().toString()).toBe('мир'))
+  })
+
   it('keeps concurrent image uploads in insertion order when they resolve out of order', async () => {
     const user = userEvent.setup()
     const firstUpload = deferred()
@@ -210,6 +222,13 @@ describe('Editor preview image paths and frontmatter', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Предварительный просмотр' }))
     return result
   }
+
+  it('previews multi-megabyte embedded images without overflowing the Markdown parser', async () => {
+    const uri = 'data:image/gif;base64,' + 'Ab+/'.repeat(2 * 1024 * 1024)
+    const { container } = await preview('![large](' + uri + ')\n\n# After the image')
+    expect(container.querySelector('article img')).toHaveAttribute('src', uri)
+    expect(container.querySelector('article h1')).toHaveTextContent('After the image')
+  }, 20000)
 
   it('resolves nested images, legacy uploads and wiki links without changing external URLs', async () => {
     const { container } = await preview([

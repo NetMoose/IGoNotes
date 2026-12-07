@@ -537,9 +537,9 @@ func (s *Service) mergeSyncCandidate(
 }
 
 func (s *Service) syncChangedPaths(ctx context.Context, path, before, after string) ([]string, error) {
-	args := []string{"diff", "--name-only", "-z", before, after, "--"}
+	args := []string{"diff", "--name-only", "-z", "--no-renames", before, after, "--"}
 	if before == "" {
-		args = []string{"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", after, "--"}
+		args = []string{"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", after, "--"}
 	}
 	result, err := s.connectRunLocal(ctx, path, true, args...)
 	if err != nil {

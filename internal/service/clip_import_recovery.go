@@ -608,6 +608,9 @@ func (s *ClipImportService) recoverClipFilesLocked(ctx context.Context, row *rep
 		return clipRecoveryDB(err)
 	}
 	// Receipt is durable. Only private, revalidated owned sources may be removed;
+	if snapshot.Active && s.notes.search != nil {
+		s.notes.search.savedLocked(row.NotePath, p.Markdown)
+	}
 	// no recursive deletion and no public cleanup on any recovery outcome.
 	if sourceRoot != nil {
 		cleanupClipRecoverySources(sourceParent, sourceRoot, p)

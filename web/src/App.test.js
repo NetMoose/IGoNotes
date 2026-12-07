@@ -31,6 +31,9 @@ vi.mock('./lib/api.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
+    getSearchStatus: vi.fn(),
+    searchNotes: vi.fn(),
+    locateSearchResult: vi.fn(),
     getConfig: vi.fn(),
     getGitStatus: vi.fn(),
     getGitConflicts: vi.fn(),
@@ -58,6 +61,9 @@ vi.mock('./lib/api.js', async (importOriginal) => {
 import App from './App.svelte'
 import { setEditorFlush } from './test/EditorStub.svelte'
 import {
+  getSearchStatus,
+  searchNotes,
+  locateSearchResult,
   completeSetup,
   createBase,
   createNote,
@@ -109,6 +115,9 @@ const workConfig = {
 }
 
 const apiMocks = [
+  getSearchStatus,
+  searchNotes,
+  locateSearchResult,
   completeSetup,
   createBase,
   createNote,
@@ -2032,4 +2041,104 @@ describe('App setup gate', () => {
     expect(await screen.findByRole('heading', { name: 'Конфликты Git' })).toBeVisible()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+  it('keeps the existing editor node and selection on a search round trip', async () => {
+    getNote.mockResolvedValue({ content: '# Original document', revision: 'revision-1' })
+    getConfig.mockResolvedValue(completedConfig)
+    getNotes.mockResolvedValue([fileNode('draft.md')])
+    getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
+    render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'draft.md' }))
+    const editor = await screen.findByLabelText('Markdown')
+    editor.setSelectionRange(2, 5)
+    editor.scrollTop = 42
+    await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
+    await screen.findByRole('heading', { name: 'Поиск — personal' })
+    expect(editor.isConnected).toBe(true)
+    await user.click(screen.getByRole('button', { name: '← Назад к заметкам' }))
+    expect(screen.getByLabelText('Markdown')).toBe(editor)
+    expect(editor.selectionStart).toBe(2)
+    expect(editor.selectionEnd).toBe(5)
+    expect(editor.scrollTop).toBe(42)
+    expect(screen.getByRole('button', { name: 'Открыть поиск' })).toHaveFocus()
+    expect(getNote).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks search when saving fails and retains the unsaved editor', async () => {
+    getConfig.mockResolvedValue(completedConfig)
+    getNotes.mockResolvedValue([fileNode('draft.md')])
+    render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'draft.md' }))
+    await fireEvent.input(await screen.findByLabelText('Markdown'), { target: { value: 'unsaved' } })
+    saveNote.mockRejectedValueOnce(new Error('disk full'))
+    await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
+    await screen.findByText(/disk full/)
+    expect(screen.getByLabelText('Markdown')).toHaveValue('unsaved')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
+  it('locates a result before opening it and preserves the previous note after failure', async () => {
+    getConfig.mockResolvedValue(completedConfig)
+    getNotes.mockResolvedValue([fileNode('draft.md')])
+    getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
+    searchNotes.mockResolvedValue({ scope: 'root1', index_revision: 'r1', items: [{ id: 'target.md', name: 'target.md', path: 'target.md', snippet: 'target', matches: [] }], has_more: false, next_cursor: '' })
+    locateSearchResult.mockRejectedValueOnce(new Error('Заметка изменилась'))
+    render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'draft.md' }))
+    const editor = await screen.findByLabelText('Markdown')
+    await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
+    await fireEvent.input(await screen.findByRole('searchbox'), { target: { value: 'target' } })
+    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    await screen.findByText('Заметка изменилась')
+    expect(editor.isConnected).toBe(true)
+    expect(getNote).toHaveBeenCalledTimes(1)
+    locateSearchResult.mockResolvedValueOnce({ id: 'target.md', name: 'target.md', content: 'target', revision: 'r2', first_match: { from: 0, to: 6 } })
+    await user.click(screen.getByRole('button', { name: /target.md/ }))
+    await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('target'))
+    expect(locateSearchResult).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'target', scope: 'root1', id: 'target.md' }))
+  })
+
+  it('retains the search query through settings while the same base stays open', async () => {
+    getConfig.mockResolvedValue(completedConfig)
+    getNotes.mockResolvedValue([fileNode('draft.md')])
+    getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
+    searchNotes.mockResolvedValue({ scope: 'root1', index_revision: 'r1', items: [], has_more: false, next_cursor: '' })
+    render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Открыть поиск' }))
+    await user.type(await screen.findByRole('searchbox'), 'persisted')
+    await user.click(screen.getByRole('button', { name: '← Назад к заметкам' }))
+    await user.click(screen.getByRole('button', { name: 'Открыть настройки' }))
+    await user.click(await screen.findByRole('button', { name: 'Назад к заметкам' }))
+    await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
+    expect(await screen.findByRole('searchbox')).toHaveValue('persisted')
+  })
+
+  it('reveals the search result in nested tree folders and shows its relative path', async () => {
+    const target = { id: 'folder/sub/target.md', name: 'target.md', type: 'file', parent_id: 'folder/sub' }
+    getConfig.mockResolvedValue(completedConfig)
+    getNotes.mockResolvedValue([{ id: 'folder', name: 'folder', type: 'dir', children: [
+      { id: 'folder/sub', name: 'sub', type: 'dir', children: [target] },
+    ] }])
+    getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
+    searchNotes.mockResolvedValue({ scope: 'root1', index_revision: 'r1', items: [{ ...target, path: target.id, snippet: 'target', matches: [] }], has_more: false, next_cursor: '' })
+    locateSearchResult.mockResolvedValue({ ...target, content: 'target', revision: 'r2', first_match: { from: 0, to: 6 } })
+    render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Открыть поиск' }))
+    await fireEvent.input(await screen.findByRole('searchbox'), { target: { value: 'target' } })
+    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('target'))
+    const row = await screen.findByRole('button', { name: 'target.md', exact: true })
+    expect(row).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByLabelText('Путь открытой заметки')).toHaveTextContent(target.id)
+    await user.click(screen.getByRole('button', { name: 'sub', exact: true }))
+    expect(screen.queryByRole('button', { name: 'target.md', exact: true })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
+    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    expect(await screen.findByRole('button', { name: 'target.md', exact: true })).toHaveAttribute('aria-current', 'page')
+  })
+
 })

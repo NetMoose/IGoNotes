@@ -62,5 +62,6 @@ func (s *ClipImportService) Abandon(ctx context.Context, id string) (model.Clipp
 		return zero, fixedClipperError(err)
 	}
 	row.State, row.Error, row.Result = repository.ClipImportRejected, public, nil
+	s.notes.refreshSearchAtRoot(row.BasePath)
 	return publicClipImport(row), nil
 }

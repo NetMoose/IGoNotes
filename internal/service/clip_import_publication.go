@@ -434,6 +434,9 @@ func (s *ClipImportService) publishClipImagesLocked(ctx context.Context, m model
 	record.State = repository.ClipImportSucceeded
 	record.Result = result
 	o.retain = false
+	if snapshot.Active && s.notes.search != nil {
+		s.notes.search.savedLocked(record.NotePath, m.Markdown)
+	}
 	return publicClipImport(record), false, nil
 }
 

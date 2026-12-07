@@ -649,4 +649,39 @@ describe('NotesWorkspace', () => {
     expect(screen.getByText('Активная заметка')).toBeVisible()
     expect(screen.queryByText('Выберите файл в меню слева')).not.toBeInTheDocument()
   })
+  it('identifies the open note even when another folder is selected for file actions', async () => {
+    const note = { id: 'nested/same.md', name: 'same.md', type: 'file', parent_id: 'nested' }
+    getNotes.mockResolvedValue([{ id: 'nested', name: 'nested', type: 'dir', children: [note] },
+      { id: 'other', name: 'other', type: 'dir', children: [] }])
+    await renderWorkspace({ activeNote: note })
+    const current = await screen.findByRole('button', { name: 'same.md', exact: true })
+    expect(current).toHaveAttribute('aria-current', 'page')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'other', exact: true }))
+    expect(current).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByLabelText('Путь открытой заметки')).toHaveAttribute('title', note.id)
+  })
+
+  it('refreshes a missing tree entry and reveals it without moving keyboard focus', async () => {
+    const target = { id: 'new/note.md', name: 'note.md', type: 'file', parent_id: 'new' }
+    getNotes.mockResolvedValueOnce([]).mockResolvedValue([{ id: 'new', name: 'new', type: 'dir', children: [target] }])
+    const previous = Element.prototype.scrollIntoView
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    try {
+      const { rerender, props, component } = await renderWorkspace()
+      const save = screen.getByRole('button', { name: 'Открыть настройки' })
+      save.focus()
+      await rerender({ ...props, activeNote: target })
+      await component.selectSearchMatch('target', { from: 0, to: 6 })
+      const row = await screen.findByRole('button', { name: 'note.md', exact: true })
+      await waitFor(() => expect(scroll.mock.contexts).toContain(row))
+      expect(save).toHaveFocus()
+      expect(row).toHaveAttribute('aria-current', 'page')
+      expect(props.onSelectNote).not.toHaveBeenCalled()
+    } finally {
+      if (previous) Element.prototype.scrollIntoView = previous
+      else delete Element.prototype.scrollIntoView
+    }
+  })
+
 })

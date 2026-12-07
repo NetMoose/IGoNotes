@@ -1248,7 +1248,7 @@ func (r *resolutionRunner) Run(_ context.Context, command Command) (Result, erro
 	if len(command.Args) == 5 && reflect.DeepEqual(command.Args[:3], []string{"rev-list", "--parents", "-n"}) {
 		return Result{Stdout: r.pushOID + " " + r.localOID + " " + r.remoteOID + "\n"}, nil
 	}
-	if len(command.Args) == 7 && reflect.DeepEqual(command.Args[:5], []string{"diff-tree", "-r", "--no-commit-id", "--name-only", "-z"}) {
+	if len(command.Args) == 8 && reflect.DeepEqual(command.Args[:6], []string{"diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--no-renames"}) {
 		return Result{Stdout: "z.md\x00a.md\x00z.md\x00"}, nil
 	}
 	if len(command.Args) == 5 && command.Args[0] == "push" {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -960,6 +961,7 @@ func (m *GitManager) runJob(job gitManagerJob) {
 		attemptStarted = true
 		if operation.Kind == gitcmd.OperationConflictComplete && checkpoint.Stage == gitcmd.StageConflictReindexed {
 			m.coordinator.SetConflict(current.Path, false)
+			m.notes.refreshSearchAtRoot(current.Path)
 			conflictBlockCleared = true
 		}
 		return nil
@@ -1212,7 +1214,16 @@ func (m *GitManager) worktreeTransaction(current gitcmd.ConfiguredBase, active b
 			return err
 		}
 		if active {
-			return m.notes.MutateActiveFilesystem(current.Path, guardedMutate)
+			return m.notes.mutateActiveFilesystem(current.Path, guardedMutate, func() ([]string, error) {
+				op, found, err := m.operations.ActiveByPath(ctx, current.Path)
+				if err != nil {
+					return nil, err
+				}
+				if !found {
+					return nil, os.ErrNotExist
+				}
+				return op.ChangedPaths, nil
+			})
 		}
 		return guardedMutate(current.Path)
 	}
@@ -1274,6 +1285,7 @@ func (m *GitManager) finishAbortSuccess(operation gitcmd.Operation, current gitc
 	finishErr := m.operations.Finish(ctx, operation)
 	if finishErr == nil && statusErr == nil {
 		m.coordinator.SetConflict(current.Path, false)
+		m.notes.refreshSearchAtRoot(current.Path)
 	}
 	return finishErr == nil, errors.Join(managerJournalError(lookupErr), managerJournalError(finishErr), managerStatusError(statusErr))
 }

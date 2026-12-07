@@ -198,7 +198,7 @@ func TestInitializeRejectsBaseIdentityReplacementBeforeMutation(t *testing.T) {
 				}
 			}
 			runner.after = func(command Command, result Result, err error) (Result, error) {
-				if mutation == "commit" && reflect.DeepEqual(command.Args, []string{"diff", "--cached", "--name-only", "-z"}) {
+				if mutation == "commit" && reflect.DeepEqual(command.Args, []string{"diff", "--cached", "--name-only", "-z", "--no-renames"}) {
 					swap(false)
 				}
 				if mutation == "push" && reflect.DeepEqual(command.Args, []string{"ls-remote", "--symref", "origin"}) {
@@ -1534,7 +1534,7 @@ func TestInitializeExactCommandContract(t *testing.T) {
 		assertExactCommand(t, commands, networkCommand(fixture.root, true, fixture.remote, "ls-remote", "--symref", "origin"))
 		assertExactCommand(t, commands, localCommand(fixture.root, false, "add", "--all", "--", "."))
 		assertExactCommand(t, commands, localCommand(fixture.root, true, "diff", "--cached", "--quiet", "--exit-code"))
-		assertExactCommand(t, commands, localCommand(fixture.root, true, "diff", "--cached", "--name-only", "-z"))
+		assertExactCommand(t, commands, localCommand(fixture.root, true, "diff", "--cached", "--name-only", "-z", "--no-renames"))
 		assertExactCommand(t, commands, localCommand(fixture.root, false, "commit", "-m", initialCommitMessage))
 		assertExactCommand(t, commands, localCommand(fixture.root, false, "update-ref", managedRemoteRef("main"), result.PushOID, strings.Repeat("0", 40)))
 		assertExactPush(t, commands, fixture, result.PushOID)

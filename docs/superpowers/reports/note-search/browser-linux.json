@@ -1,0 +1,54 @@
+[
+  {
+    "browser": "Chromium",
+    "version": "158.0.8127.88",
+    "wide": [
+      1366,
+      900
+    ],
+    "narrow": [
+      390,
+      844
+    ],
+    "passed": true,
+    "checks": [
+      "literal phrase and raw Markdown",
+      "first-match selection UTF16/CRLF",
+      "Back preserves text/selection/scroll",
+      "query and list scroll retained through editor and settings",
+      "narrow no horizontal overflow",
+      "query error",
+      "short literal no-hit",
+      "snippet HTML inert",
+      "editor save indexed before search",
+      "already-open result first match"
+    ],
+    "pageErrors": []
+  },
+  {
+    "browser": "Chrome",
+    "version": "158.0.8127.107",
+    "wide": [
+      1366,
+      900
+    ],
+    "narrow": [
+      390,
+      844
+    ],
+    "passed": true,
+    "checks": [
+      "literal phrase and raw Markdown",
+      "first-match selection UTF16/CRLF",
+      "Back preserves text/selection/scroll",
+      "query and list scroll retained through editor and settings",
+      "narrow no horizontal overflow",
+      "query error",
+      "short literal no-hit",
+      "snippet HTML inert",
+      "editor save indexed before search",
+      "already-open result first match"
+    ],
+    "pageErrors": []
+  }
+]

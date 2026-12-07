@@ -239,7 +239,7 @@ func (s *Service) verifyConflictMergeParents(ctx context.Context, path, pushOID,
 }
 
 func (s *Service) conflictCompletionPaths(ctx context.Context, path, localOID, pushOID string) ([]string, error) {
-	result, err := s.runLocal(ctx, path, true, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", localOID, pushOID)
+	result, err := s.runLocal(ctx, path, true, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--no-renames", localOID, pushOID)
 	if err != nil {
 		return nil, ErrRecoveryRequired
 	}

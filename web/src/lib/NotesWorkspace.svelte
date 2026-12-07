@@ -6,6 +6,7 @@
 
   let {
     activeNote,
+    visible = true,
     content = $bindable(''),
     saveStatus = 'idle',
     basePath = '',
@@ -22,6 +23,7 @@
     onDeleteNote,
     onSave,
     onOpenSettings,
+    onOpenSearch,
   } = $props();
 
   let editor = $state();
@@ -31,6 +33,22 @@
   export function flushPendingUploads() {
     return editor?.flushPendingUploads?.();
   }
+
+  export function rememberSearchPosition() { editor?.rememberSearchPosition?.(); }
+
+  export function restoreSearchPosition() { editor?.restoreSearchPosition?.(); }
+
+  export function focusSearch() { sidebar?.focusSearch?.(); }
+
+  export function selectSearchMatch(source, range) {
+    void sidebar?.revealNote?.(activeNote?.id, true);
+    return editor?.selectSearchMatch?.(source, range);
+  }
+
+  $effect(() => {
+    const id = activeNote?.id;
+    if (visible && id) void sidebar?.revealNote?.(id);
+  });
 
   export function refreshTree() {
     return sidebar?.refreshTree?.();
@@ -44,26 +62,35 @@
 </script>
 
 <div
-  inert={transitioning}
+  hidden={!visible}
+  style:display={visible ? undefined : 'none'}
+  inert={transitioning || !visible}
   aria-busy={transitioning ? 'true' : 'false'}
   class="flex flex-col h-screen w-full bg-white text-gray-800 font-sans overflow-hidden"
 >
   <div class="flex-1 flex overflow-hidden">
     <Sidebar
       bind:this={sidebar}
+      openedNoteId={activeNote?.id ?? null}
       onSelect={(...args) => runAfterUploads(onSelectNote, ...args)}
       onRename={onRenameNote}
       onDelete={onDeleteNote}
+      {onOpenSearch}
       onOpenSettings={(...args) => runAfterUploads(onOpenSettings, ...args)}
       settingsDisabled={saveStatus === 'saving'}
     />
 
     <main class="flex-1 flex flex-col h-full overflow-hidden min-w-0">
-      <header class="bg-white border-b border-gray-200 px-4 py-2 flex items-center justify-between shrink-0 h-14">
+      <header class="bg-white border-b border-gray-200 px-4 py-2 flex items-center justify-between shrink-0 min-h-14">
         <div class="min-w-0">
           <div class="font-semibold text-gray-800 truncate">
             {activeNote ? activeNote.name : 'Выберите заметку'}
           </div>
+          {#if activeNote}
+            <div aria-label="Путь открытой заметки" class="text-xs text-gray-500 truncate" title={activeNote.id}>
+              {activeNote.id}
+            </div>
+          {/if}
           {#if error}
             <p role="alert" class="text-xs text-red-600 truncate">{error}</p>
           {/if}

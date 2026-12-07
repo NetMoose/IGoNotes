@@ -489,3 +489,17 @@ export function resumeGit(base) {
     method: 'POST',
   }, validGitOperation)
 }
+
+export function getSearchStatus(signal) {
+  return request('/api/search/status', { method: 'GET', signal })
+}
+
+export function searchNotes({ q, scope, cursor = '', limit = 50, signal }) {
+  const query = new URLSearchParams({ q, scope, limit: String(limit) })
+  if (cursor) query.set('cursor', cursor)
+  return request(`/api/search?${query}`, { method: 'GET', signal })
+}
+
+export function locateSearchResult({ q, scope, id, signal }) {
+  return request(`/api/search/locate?${new URLSearchParams({ q, scope, id })}`, { method: 'GET', signal })
+}

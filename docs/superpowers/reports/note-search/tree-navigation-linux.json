@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-07",
+  "cases": [
+    {
+      "executablePath": "/usr/bin/chromium",
+      "version": "158.0.8127.107",
+      "nestedReveal": true,
+      "scrollVisible": true,
+      "editorSelection": true,
+      "sameNoteReveal": true,
+      "pageErrors": []
+    },
+    {
+      "executablePath": "/usr/bin/google-chrome",
+      "version": "158.0.8127.107",
+      "nestedReveal": true,
+      "scrollVisible": true,
+      "editorSelection": true,
+      "sameNoteReveal": true,
+      "pageErrors": []
+    }
+  ]
+}
