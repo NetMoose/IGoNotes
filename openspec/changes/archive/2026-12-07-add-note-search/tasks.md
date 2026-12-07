@@ -73,7 +73,11 @@
 - [x] 9.3 На Node.js 24 выполнить `npm --prefix web ci`, `npm --prefix web run verify`, `make test`, `make test-git`, `make test-race`, `make vet`, `make verify`; проверить exit codes, docs mirrors, отсутствие регрессий и необходимости новых поисковых dependencies.
 - [x] 9.4 Сопоставить delivered tests/report с каждым requirement/scenario, проверить миграцию/backup/recovery инструкции и `openspec validate add-note-search --strict`; завершение возможно только после объяснения всех непокрытых пунктов и review реализации.
 
-## Оставшаяся приёмка
+## Состояние при архивировании — 2026-12-07
 
-- 7.6: документация, frontend/docs tests и автоматический Chromium/Chrome прогон завершены; пользователь 2026-12-07 подтвердил исправленную навигацию и расположение заметки. Отдельный полный ручной прогон фокуса/курсора/scroll на широком/узком окне ещё не детализирован.
-- 9.2: native Linux backend и Chromium/Chrome PASS; Windows/macOS test binaries кросс-компилируются, но native execution в этой среде недоступен. Vivaldi driver зависает на создании вкладки. Эти результаты остаются NOT VERIFIED/PENDING, а change не архивируется. Пошаговая ручная проверка и матрица сценариев: `docs/superpowers/reports/2026-12-05-note-search-acceptance.md`.
+PR #13 влит в `develop` (merge `9bbe161`, проверенный head `bb11d69`); все 14 проверок CI завершились SUCCESS. Спецификация поиска синхронизирована в `openspec/specs/note-search/spec.md`. По прямому запросу пользователя change архивируется с сохранением двух незакрытых пунктов, без подмены отсутствующих наблюдений выполнением.
+
+- 7.6: документация, frontend/docs tests и автоматический Chromium/Chrome прогон завершены; пользователь подтвердил исправленную навигацию и расположение заметки. Отдельный полный ручной прогон фокуса/курсора/scroll на широком/узком окне не детализирован.
+- 9.2: native backend CI на Linux, Windows и macOS SUCCESS; браузерные сценарии Chromium/Chrome на Linux PASS. Vivaldi и native GUI-переходы на Windows/macOS не подтверждены. Нагрузочный отчёт относится только к измеренному Linux backend.
+
+Итог учёта: 42/44 пункта выполнены, два пункта приёмки сохранены открытыми в архиве. Доказательства и подробные ограничения: `docs/superpowers/reports/2026-12-05-note-search-acceptance.md`.

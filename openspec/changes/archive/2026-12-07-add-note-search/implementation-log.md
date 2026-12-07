@@ -64,3 +64,9 @@ The open note is now identified independently of the tree's file-action selectio
 ## User acceptance and commit request — 2026-12-07
 
 The user checked the navigation improvements, confirmed that they work correctly, and explicitly requested committing the search changes. Acceptance is recorded in the report without inventing browser/platform or viewport coverage. This commit includes the complete search implementation, UI navigation refinement, tests, documentation and evidence; archive and native CI/publication are separate actions.
+
+## Archive requested — 2026-12-07
+
+The user merged PR #13 and selected develop, then explicitly requested archiving add-note-search. Verified local merge 9bbe161 and GitHub MERGED state; head bb11d69 has 14/14 SUCCESS checks, including native backend jobs on Ubuntu, macOS and Windows. This closes the earlier lack of native backend CI evidence, while Vivaldi/Windows-macOS GUI and detailed manual viewport observations remain unverified. Tasks 7.6 and 9.2 retain unchecked markers (42/44 complete).
+
+The new main note-search specification receives all 18 ADDED requirements / 44 scenarios with Purpose verbatim and no delta headers. Archive destination: openspec/changes/archive/2026-12-07-add-note-search/. The explicit archive request is carried out with the previously disclosed acceptance limitations preserved; no runtime source changes, release or remote publication are part of this archive operation.
