@@ -8,6 +8,7 @@ vi.mock('../api.js', async (importOriginal) => {
     ...actual,
     createBase: vi.fn(),
     getInfo: vi.fn(),
+    getWorkspacePreferences: vi.fn().mockResolvedValue({ warning_enabled: true, warning_threshold: 20 }),
     updateBase: vi.fn(),
     forgetBase: vi.fn(),
     getClipperConnections: vi.fn(),
@@ -160,8 +161,9 @@ describe('SettingsWorkspace', () => {
       const gitTab = screen.getByRole('tab', { name: 'Git-синхронизация' })
       const aboutTab = screen.getByRole('tab', { name: 'О программе' })
       const clipperTab = screen.getByRole('tab', { name: 'Веб-клиппер' })
+      const workspaceTab = screen.getByRole('tab', { name: 'Вкладки' })
       expect(screen.getAllByRole('tab').map((tab) => tab.textContent.trim())).toEqual([
-        'Базы заметок', 'Git-синхронизация', 'Веб-клиппер', 'О программе',
+        'Базы заметок', 'Git-синхронизация', 'Веб-клиппер', 'Вкладки', 'О программе',
       ])
       expect(tablist).toHaveAttribute('aria-orientation', 'horizontal')
 
@@ -178,6 +180,8 @@ describe('SettingsWorkspace', () => {
       expect(clipperTab).toHaveAttribute('aria-controls', clipperPanel.id)
       expect(clipperPanel).toHaveAttribute('aria-labelledby', clipperTab.id)
       await user.keyboard('{ArrowRight}')
+      expect(workspaceTab).toHaveFocus()
+      await user.keyboard('{ArrowRight}')
       expect(aboutTab).toHaveFocus()
       const aboutPanel = screen.getByRole('tabpanel', { name: 'О программе' })
       expect(aboutTab).toHaveAttribute('aria-controls', aboutPanel.id)
@@ -190,6 +194,8 @@ describe('SettingsWorkspace', () => {
       await waitFor(() => expect(tablist).toHaveAttribute('aria-orientation', 'vertical'))
       await user.keyboard('{ArrowUp}')
       expect(aboutTab).toHaveFocus()
+      await user.keyboard('{ArrowUp}')
+      expect(workspaceTab).toHaveFocus()
       await user.keyboard('{ArrowUp}')
       expect(clipperTab).toHaveFocus()
       await user.keyboard('{ArrowUp}')
@@ -654,5 +660,15 @@ describe('SettingsWorkspace', () => {
     } finally {
       window.removeEventListener('unhandledrejection', unhandled)
     }
+  })
+})
+
+describe('workspace settings navigation', () => {
+  it('opens the tabs section directly from warning navigation', async () => {
+    const loadWorkspacePreferences = vi.fn().mockResolvedValue({ warning_enabled: true, warning_threshold: 20 })
+    renderWorkspace({ initialSection: 'workspace', loadWorkspacePreferences })
+    expect(screen.getByRole('tab', { name: 'Вкладки' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('spinbutton')).toHaveValue(20)
+    expect(loadWorkspacePreferences).toHaveBeenCalledOnce()
   })
 })

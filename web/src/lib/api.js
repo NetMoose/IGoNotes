@@ -456,6 +456,15 @@ export function getNotes() {
   return request('/api/notes', { method: 'GET' })
 }
 
+export function getWorkspace() { return request('/api/workspace') }
+export function saveWorkspace(payload, options = {}) {
+  return request('/api/workspace', { method: 'PUT', body: jsonBody(payload), ...options })
+}
+export function getWorkspacePreferences() { return request('/api/workspace/preferences') }
+export function saveWorkspacePreferences(preferences) {
+  return request('/api/workspace/preferences', { method: 'PUT', body: jsonBody(preferences) })
+}
+
 export function syncNotes() {
   return request('/api/sync', { method: 'POST' })
 }

@@ -3,8 +3,22 @@
   import Modal from './Modal.svelte';
   import { getNotes, syncNotes, createNote } from './api.js';
 
-  let { openedNoteId = null, onSelect, onRename, onDelete, onOpenSettings, onOpenSearch, settingsDisabled = false } = $props();
+  let { openedNoteId = null, onSelect, onOpenNewTab, onRefresh, onRename, onDelete, onOpenSettings, onOpenSearch, settingsDisabled = false } = $props();
 
+  let contextNode = $state(null);
+  let contextX = $state(0), contextY = $state(0);
+  let contextTrigger;
+  let contextMenu = $state();
+  function closeContext(restore = false) { contextNode = null; if (restore) contextTrigger?.focus(); }
+  async function openContext(event, node) {
+    if (node.type !== 'file' || !onOpenNewTab) return;
+    event.preventDefault(); event.stopPropagation();
+    contextTrigger = event.currentTarget;
+    const rect = contextTrigger.getBoundingClientRect();
+    contextX = Math.max(8, Math.min(event.clientX || rect.left, window.innerWidth - 235));
+    contextY = Math.max(8, Math.min(event.clientY || rect.bottom, window.innerHeight - 60));
+    contextNode = node; await tick(); contextMenu?.querySelector('button')?.focus();
+  }
   let searchButton;
   let treeContainer;
   let initialLoad;
@@ -103,8 +117,9 @@
     }
   }
 
-  export function refreshTree() {
-    return loadTree();
+  export async function refreshTree() {
+    await loadTree();
+    return nodes;
   }
 
   function findNote(nodeList, id, ancestors = []) {
@@ -150,7 +165,8 @@
     try {
       await syncNotes();
       if (!isCurrentLoad(generation)) return;
-      loadTree();
+      await loadTree();
+      await onRefresh?.(nodes);
     } catch (err) {
       if (!isCurrentLoad(generation)) return;
       operationError = err instanceof Error ? err.message : "Ошибка при синхронизации дерева";
@@ -305,7 +321,13 @@
   }
 </script>
 
-<aside class="w-72 bg-gray-50 border-r border-gray-200 flex flex-col h-full shrink-0">
+<svelte:window onclick={() => closeContext()} onkeydown={(e) => { if (e.key === 'Escape') closeContext(true); }} />
+{#if contextNode}
+  <div bind:this={contextMenu} role="menu" aria-label="Действия заметки" style:left={contextX + 'px'} style:top={contextY + 'px'} class="fixed z-50 min-w-56 rounded border border-gray-200 bg-white p-1 shadow-xl">
+    <button role="menuitem" type="button" class="w-full rounded px-3 py-2 text-left text-sm hover:bg-blue-50 focus:bg-blue-50" onclick={() => { const node = contextNode; closeContext(true); void onOpenNewTab(node); }}>Открыть в новой вкладке</button>
+  </div>
+{/if}
+<aside class="w-48 sm:w-72 bg-gray-50 border-r border-gray-200 flex flex-col h-full shrink-0">
   <div class="p-3 border-b border-gray-200 bg-gray-100 flex flex-col gap-2">
     <div class="flex justify-between items-center mb-1">
       <h2 class="font-semibold text-gray-700 text-sm uppercase tracking-wider">База заметок</h2>
@@ -350,6 +372,8 @@
         <button type="button" class="w-full flex items-center gap-1 cursor-pointer hover:bg-gray-200 p-1.5 rounded transition-colors text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 {openedNoteId === node.id ? 'bg-blue-100 text-blue-800 font-semibold' : activeId === node.id ? 'bg-gray-200 text-gray-800' : ''}"
              aria-current={openedNoteId === node.id ? 'page' : undefined}
              data-note-id={node.id}
+             oncontextmenu={(e) => openContext(e, node)}
+             onkeydown={(e) => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) void openContext(e, node); }}
              onclick={(e) => handleSelect(node, e)}>
           {#if node.type === 'dir'}
             <svg class="w-4 h-4 text-blue-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">

@@ -1,4 +1,6 @@
 <script>
+  import { tick } from 'svelte';
+  import TabBar from './TabBar.svelte';
   import Sidebar from './Sidebar.svelte';
   import Editor from './Editor.svelte';
   import GitStatusIndicator from './git/GitStatusIndicator.svelte';
@@ -6,6 +8,16 @@
 
   let {
     activeNote,
+    workspace = null,
+    editorSessions,
+    onPositionChange,
+    onActivateTab,
+    onCloseTab,
+    onPinTab,
+    onOpenNewTab,
+    onRefreshTree,
+    searching = false,
+    searchPanel,
     visible = true,
     content = $bindable(''),
     saveStatus = 'idle',
@@ -34,14 +46,17 @@
     return editor?.flushPendingUploads?.();
   }
 
+  export function captureSession() { return editor?.captureSession?.(); }
+
   export function rememberSearchPosition() { editor?.rememberSearchPosition?.(); }
 
   export function restoreSearchPosition() { editor?.restoreSearchPosition?.(); }
 
   export function focusSearch() { sidebar?.focusSearch?.(); }
 
-  export function selectSearchMatch(source, range) {
-    void sidebar?.revealNote?.(activeNote?.id, true);
+  export async function selectSearchMatch(source, range) {
+    await tick();
+    await sidebar?.revealNote?.(activeNote?.id, true);
     return editor?.selectSearchMatch?.(source, range);
   }
 
@@ -71,8 +86,10 @@
   <div class="flex-1 flex overflow-hidden">
     <Sidebar
       bind:this={sidebar}
-      openedNoteId={activeNote?.id ?? null}
+      openedNoteId={searching ? null : activeNote?.id ?? null}
       onSelect={(...args) => runAfterUploads(onSelectNote, ...args)}
+      {onOpenNewTab}
+      onRefresh={onRefreshTree}
       onRename={onRenameNote}
       onDelete={onDeleteNote}
       {onOpenSearch}
@@ -81,6 +98,8 @@
     />
 
     <main class="flex-1 flex flex-col h-full overflow-hidden min-w-0">
+      {#if workspace}<TabBar {workspace} onActivate={onActivateTab} onClose={onCloseTab} onPin={onPinTab} />{/if}
+      {#if !searching}
       <header class="bg-white border-b border-gray-200 px-4 py-2 flex items-center justify-between shrink-0 min-h-14">
         <div class="min-w-0">
           <div class="font-semibold text-gray-800 truncate">
@@ -121,12 +140,16 @@
         </div>
       </header>
 
+      {/if}
       <GitPausedAlert status={gitStatus} busy={gitControlsBusy} error={gitSyncError} onResume={onResumeGit} onOpenSettings={(...args) => runAfterUploads(onOpenSettings, ...args)} />
 
-      <div class="flex-1 overflow-hidden">
-        {#if activeNote}
-          <Editor bind:this={editor} noteId={activeNote.id} bind:content />
-        {:else}
+      <div id="workspace-tab-panel" role="tabpanel" aria-labelledby={workspace ? `workspace-tab-${workspace.active_tab_id}` : undefined} class="flex-1 overflow-hidden">
+        {#if workspace?.tabs.some(tab => tab.type === 'search')}
+          <div hidden={!searching} inert={!searching} style:display={searching ? undefined : 'none'} class="h-full">{#if searchPanel}{@render searchPanel()}{/if}</div>
+        {/if}
+        {#if !searching && activeNote}
+          <Editor bind:this={editor} noteId={activeNote.id} bind:content sessions={editorSessions} position={workspace?.tabs.find(tab => tab.id === workspace.active_tab_id)?.position} {onPositionChange} {visible} />
+        {:else if !searching}
           <div class="h-full flex items-center justify-center text-gray-400 bg-gray-50">
             Выберите файл в меню слева
           </div>

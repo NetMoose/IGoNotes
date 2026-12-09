@@ -16,8 +16,8 @@ func TestInitDBMigrationsFreshDatabaseInOrder(t *testing.T) {
 	}
 	defer db.Close()
 
-	if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6}) {
-		t.Fatalf("migration versions = %v, want [1 2 3 4 5 6]", got)
+	if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6, 7}) {
+		t.Fatalf("migration versions = %v, want [1 2 3 4 5 6 7]", got)
 	}
 
 	var indexName string
@@ -63,8 +63,8 @@ func TestInitDBUpgradesLegacySchemaWithoutDataLoss(t *testing.T) {
 	}
 	defer db.Close()
 
-	if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6}) {
-		t.Errorf("migration versions = %v, want [1 2 3 4 5 6]", got)
+	if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6, 7}) {
+		t.Errorf("migration versions = %v, want [1 2 3 4 5 6 7]", got)
 	}
 	assertGitOperationSchema(t, db)
 	wantNotes := [][]string{{"legacy.md", "Legacy", "legacy.md", "", "file", "'2001-02-03 04:05:06'", "'2007-08-09 10:11:12'"}}
@@ -83,8 +83,8 @@ func TestInitDBRerunDoesNotDuplicateVersions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InitDB() run %d error = %v", run, err)
 		}
-		if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6}) {
-			t.Errorf("run %d migration versions = %v, want [1 2 3 4 5 6]", run, got)
+		if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6, 7}) {
+			t.Errorf("run %d migration versions = %v, want [1 2 3 4 5 6 7]", run, got)
 		}
 		if err := db.Close(); err != nil {
 			t.Fatalf("close run %d: %v", run, err)
@@ -118,8 +118,8 @@ func TestInitDBMigrationFailureRollsBackSchemaAndVersion(t *testing.T) {
 
 	reopened := openRawDB(t, dbPath)
 	defer reopened.Close()
-	if got := migrationVersions(t, reopened); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6}) {
-		t.Errorf("migration versions after failure = %v, want [1 2 3 4 5 6]", got)
+	if got := migrationVersions(t, reopened); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6, 7}) {
+		t.Errorf("migration versions after failure = %v, want [1 2 3 4 5 6 7]", got)
 	}
 	assertGitOperationSchema(t, reopened)
 	var markerCount int
@@ -196,7 +196,7 @@ func TestInitDBUpgradesVersionFourAndPreservesRowsOnReopen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("startup %d: %v", run, err)
 		}
-		if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6}) {
+		if got := migrationVersions(t, db); !reflect.DeepEqual(got, []int{1, 2, 3, 4, 5, 6, 7}) {
 			t.Errorf("startup %d versions = %v", run, got)
 		}
 		assertClipperSchema(t, db)
