@@ -169,6 +169,7 @@ var migrations = []migration{
 		version: 6,
 		sql:     searchSchema,
 	},
+	{version: 7, sql: workspaceSchema},
 }
 
 // InitDB инициализирует подключение к SQLite и создает таблицы

@@ -171,6 +171,9 @@ func runServer(ctx context.Context, args []string) (returnErr error) {
 	spaHandler := handlers.NewSPAHandler(distFS)
 
 	router := handlers.NewRouter(noteHandler, settingsHandler, settingsService, spaHandler)
+	workspaceStore := repository.NewWorkspaceRepository(db)
+	settingsService.SetWorkspaceStore(workspaceStore)
+	handlers.RegisterWorkspaceRoutes(router, handlers.NewWorkspaceHandler(service.NewWorkspaceService(noteService, workspaceStore)), settingsService)
 	handlers.RegisterSearchRoutes(router, handlers.NewSearchHandler(searchService), settingsService)
 	handlers.RegisterClipperConnectionRoutes(router, clipperConnectionHandler, settingsService)
 	handlers.RegisterClipImportManagementRoutes(router, handlers.NewClipImportManagementHandler(clipImportService), settingsService)

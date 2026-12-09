@@ -1,10 +1,15 @@
 <script>
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { getSearchStatus, searchNotes } from './api.js'
   import { snippetParts } from './search.js'
 
-  let { active = false, baseName = '', onBack, onSelect, busy = false, error: navigationError = '' } = $props()
-  let query = $state('')
+  let { embedded = false, initialState = null, onStateChange = () => {}, active = false, baseName = '', onBack, onSelect, busy = false, error: navigationError = '' } = $props()
+  let query = $state(untrack(() => initialState?.query ?? ''))
+  let restorePage = untrack(() => initialState?.page ?? 0)
+  let pageIndex = 0
+  let restoreScroll = untrack(() => initialState?.scroll ?? 0)
+  let list
+  function reportState() { onStateChange({query, page:pageIndex, scroll:list?.scrollTop ?? restoreScroll}) }
   let items = $state([])
   let status = $state(null)
   let error = $state('')
@@ -28,6 +33,7 @@
     cursor = ''
     hasMore = false
     previousCursors = []
+    pageIndex = 0
     pageCursor = ''
     hasSnapshot = false
   }
@@ -61,8 +67,8 @@
       if (result.scope !== current.scope || (direction && result.index_revision !== shownRevision)) {
         throw new Error('Выдача изменилась. Обновите результаты.')
       }
-      if (direction === 'next') previousCursors = [...previousCursors, pageCursor].slice(-32)
-      if (direction === 'previous') previousCursors = previousCursors.slice(0, -1)
+      if (direction === 'next') { previousCursors = [...previousCursors, pageCursor].slice(-32); pageIndex += 1 }
+      if (direction === 'previous') { previousCursors = previousCursors.slice(0, -1); pageIndex = Math.max(0, pageIndex - 1) }
       pageCursor = requestedCursor
       // Retain a single bounded page. History stores only up to 32 opaque cursors.
       items = result.items
@@ -70,6 +76,23 @@
       shownRevision = result.index_revision
       cursor = result.next_cursor
       hasMore = result.has_more
+      if (!direction && restorePage > 0) {
+        let remaining = restorePage
+        restorePage = 0
+        while (remaining-- > 0 && hasMore && token === generation) {
+          const nextCursor = cursor
+          const next = await searchNotes({q:value,scope:current.scope,cursor:nextCursor,signal})
+          if (token !== generation) return
+          if (next.scope !== current.scope || next.index_revision !== shownRevision) throw new Error('Выдача изменилась. Обновите результаты.')
+          previousCursors = [...previousCursors, pageCursor].slice(-32)
+          pageIndex += 1
+          pageCursor = nextCursor; items = next.items; cursor = next.next_cursor; hasMore = next.has_more
+        }
+      }
+      await tick()
+      if (token !== generation) return
+      if (list && restoreScroll) { list.scrollTop = restoreScroll; restoreScroll = 0 }
+      reportState()
     } catch (failure) {
       if (token !== generation) return
       clearResults()
@@ -93,7 +116,9 @@
 
   function editQuery(event) {
     query = event.currentTarget.value
+    restorePage = 0; restoreScroll = 0
     clearResults()
+    reportState()
     error = ''
   }
 
@@ -116,15 +141,15 @@
   })
 </script>
 
-<main class="flex h-screen min-w-0 flex-col bg-slate-50 text-slate-800" aria-label="Поиск заметок" aria-busy={loading || busy}>
+<main class="flex {embedded ? 'h-full' : 'h-screen'} min-w-0 flex-col bg-slate-50 text-slate-800" aria-label="Поиск заметок" aria-busy={loading || busy}>
   <header class="border-b bg-white px-4 py-4 sm:px-8">
-    <button type="button" class="rounded px-2 py-1 text-blue-700 focus-visible:outline-2" onclick={onBack} disabled={busy}>← Назад к заметкам</button>
+    {#if !embedded}<button type="button" class="rounded px-2 py-1 text-blue-700 focus-visible:outline-2" onclick={onBack} disabled={busy}>← Назад к заметкам</button>{/if}
     <h1 class="mt-3 break-words text-xl font-semibold">Поиск — {baseName}</h1>
     <label class="mt-4 block" for="note-search">Поиск в сохранённых заметках</label>
     <input bind:this={input} id="note-search" type="search" disabled={busy} value={query} oninput={editQuery} aria-describedby="search-help" class="mt-2 w-full rounded border border-slate-400 bg-white px-3 py-2 focus-visible:outline-2 focus-visible:outline-blue-600" />
     <p id="search-help" class="mt-2 text-sm text-slate-600">Все слова должны встретиться в заметке. Для буквальной подстроки используйте двойные кавычки.</p>
   </header>
-  <div class="min-h-0 flex-1 overflow-y-auto p-4 sm:px-8">
+  <div bind:this={list} onscroll={reportState} class="min-h-0 flex-1 overflow-y-auto p-4 sm:px-8">
     {#if navigationError}<p role="alert" class="mb-3 text-red-700">{navigationError}</p>{/if}
     {#if error}<p role="alert" class="text-red-700">{error}</p>{/if}
     {#if status?.state === 'preparing'}

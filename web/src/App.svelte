@@ -1,7 +1,7 @@
 <script>
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
 
-  import { locateSearchResult, deleteNote, getConfig, getGitStatus, getNote, renameNote, resumeGit, saveNote, switchBase, syncGit } from './lib/api.js'
+  import { getWorkspace, saveWorkspace, getWorkspacePreferences, getNotes, locateSearchResult, deleteNote, getConfig, getGitStatus, getNote, renameNote, resumeGit, saveNote, switchBase, syncGit } from './lib/api.js'
   import { openSettingsSafely, switchBaseSafely } from './lib/app-transitions.js'
   import { activeBase } from './lib/base-draft.js'
   import StaleNoteDialog from './lib/StaleNoteDialog.svelte'
@@ -13,8 +13,28 @@
   import SettingsWorkspace from './lib/settings/SettingsWorkspace.svelte'
   import SearchWorkspace from './lib/SearchWorkspace.svelte'
   import { sourceRangeToEditor } from './lib/search.js'
+  import { createWorkspace, openNote as openNoteTab, activateTab, closeTab as removeTab, togglePin, openSearch as searchTab, renameTabs, removeTabs, shouldWarnAboutTabs } from './lib/note-tabs.js'
+  import { createWorkspaceWriter } from './lib/workspace-writer.js'
   import SetupWizard from './lib/setup/SetupWizard.svelte'
 
+  let workspace = $state(createWorkspace())
+  let workspaceError = $state('')
+  let workspaceReady = $state(false)
+  let workspaceLoading = $state(false)
+  let warning = $state(false)
+  let preferences = $state({ warning_enabled: true, warning_threshold: 20 })
+  let settingsSection = $state('bases')
+  let workspaceToken = ''
+  let workspaceGeneration = 0
+  let positionTimer, warningTimer
+  let writer
+  let lastQueuedSnapshot = ''
+  let pageLeaving = false
+  let preferencesRequest
+  let editorSessions = $state.raw(new Map())
+  const baseSessions = new Map()
+  let selectedTab = $derived(workspace.tabs.find(tab => tab.id === workspace.active_tab_id))
+  let searching = $derived(selectedTab?.type === 'search')
   let screen = $state('loading')
   let config = $state(null)
   let loadError = $state('')
@@ -99,9 +119,16 @@
   function applyConfig(savedConfig) {
     const previous = activeBase(config)
     const current = activeBase(savedConfig)
+    const configuredPaths = new Set((savedConfig?.bases ?? []).map(base => base.path))
+    for (const path of baseSessions.keys()) if (!configuredPaths.has(path)) baseSessions.delete(path)
 
-    if (previous?.name !== current?.name || previous?.path !== current?.path) {
+    if (previous?.path !== current?.path) {
       resetEditorState()
+      workspaceReady = false
+      workspaceGeneration += 1
+      workspaceToken = ''
+      workspace = createWorkspace()
+      editorSessions = new Map()
     }
 
     config = savedConfig
@@ -184,52 +211,178 @@
     screen = 'editor'
   }
 
-  async function loadNote(node) {
-    const token = ++noteRequestToken
-    const transition = beginTransition()
-    transitionError = ''
-
-    try {
-      try {
-        await flushWorkspace()
-      } catch (error) {
-        if (mounted && token === noteRequestToken && saveStatus !== 'error') {
-          showSaveError(error)
-        }
-        return
-      }
-
-      if (!mounted || token !== noteRequestToken) return
-      if (activeNote?.id === node.id) return
-
-      let note
-      try {
-        note = await getNote(node.id)
-      } catch (error) {
-        if (!mounted || token !== noteRequestToken) return
-        transitionError = errorMessage(error, 'Не удалось загрузить заметку')
-        return
-      }
-
-      if (!mounted || token !== noteRequestToken) return
-
-      try {
-        await flushEditorUploads()
-        await flushPendingSave()
-      } catch (error) {
-        if (mounted && token === noteRequestToken && saveStatus !== 'error') {
-          showSaveError(error)
-        }
-        return
-      }
-
-      if (!mounted || token !== noteRequestToken) return
-
-      applyLoadedNote(node, note)
-    } finally {
-      endTransition(transition)
+  function capturePosition() {
+    const position = notesWorkspace?.captureSession?.()
+    if (position && selectedTab?.type === 'note') {
+      workspace = { ...workspace, tabs: workspace.tabs.map(tab => tab.id === selectedTab.id ? { ...tab, position } : tab) }
     }
   }
+
+  function queueSnapshot() {
+    clearTimeout(positionTimer)
+    if (!workspaceReady || !workspaceToken || !writer) return
+    const snapshot = JSON.parse(JSON.stringify(workspace))
+    snapshot.active_tab_id ??= ''
+    snapshot.last_ordinary_note_tab_id ??= ''
+    const serialized = JSON.stringify(snapshot)
+    if (serialized === lastQueuedSnapshot) return
+    lastQueuedSnapshot = serialized
+    writer.enqueue({ base_token: workspaceToken, workspace: snapshot })
+  }
+
+  function positionChanged(position) {
+    if (!selectedTab || selectedTab.type !== 'note') return
+    workspace = { ...workspace, tabs: workspace.tabs.map(tab => tab.id === selectedTab.id ? { ...tab, position } : tab) }
+    clearTimeout(positionTimer)
+    positionTimer = setTimeout(queueSnapshot, 400)
+  }
+
+  function searchChanged(value) {
+    workspace = { ...workspace, search: value }
+    clearTimeout(positionTimer)
+    positionTimer = setTimeout(queueSnapshot, 400)
+  }
+
+  function warnIfNeeded(before, after) {
+    if (!shouldWarnAboutTabs(before, after, preferences)) return
+    warning = true
+    clearTimeout(warningTimer)
+    warningTimer = setTimeout(() => warning = false, 5000)
+  }
+
+  async function restoreWorkspace() {
+    const generation = ++workspaceGeneration
+    const requestToken = noteRequestToken
+    workspaceLoading = true
+    const path = basePath
+    workspaceReady = false
+    workspaceError = ''
+    try {
+      const [saved] = await Promise.all([getWorkspace(), preferencesRequest])
+      if (!mounted || generation !== workspaceGeneration || requestToken !== noteRequestToken || path !== basePath) return
+      workspaceToken = saved.base_token
+      const tree = await getNotes()
+      if (!mounted || generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+      const paths = new Set()
+      function visit(nodes) { for (const n of nodes ?? []) { if (n.type === 'dir') visit(n.children); else paths.add(n.id) } }
+      visit(tree)
+      const retained = baseSessions.get(path)
+      workspace = retained?.dirty ? retained.workspace : saved.workspace
+      editorSessions = retained?.editorSessions ?? new Map()
+      for (const tab of [...workspace.tabs]) if (tab.type === 'note' && !paths.has(tab.path)) {
+        if (retained?.activeNote?.id === tab.path && retained.dirty) continue
+        workspace = removeTabs(workspace, tab.path)
+        editorSessions.delete(tab.path)
+      }
+      lastQueuedSnapshot = JSON.stringify(saved.workspace)
+      writer = createWorkspaceWriter(data => saveWorkspace(data, pageLeaving && JSON.stringify(data).length < 60000 ? {keepalive:true} : {}), error => { if (generation === workspaceGeneration) workspaceError = errorMessage(error, 'Не удалось сохранить состояние вкладок') })
+      const tab = workspace.tabs.find(t => t.id === workspace.active_tab_id)
+      if (retained?.dirty && retained.activeNote?.id === tab?.path) {
+        activeNote = retained.activeNote; noteRevision = retained.noteRevision
+        ignoreNextChange = true; markdownContent = retained.markdownContent
+        dirty = true; staleNote = retained.staleNote
+      } else if (tab?.type === 'note') {
+        try { const disk = await getNote(tab.path); if (generation === workspaceGeneration && requestToken === noteRequestToken) applyLoadedNote({id:tab.path,name:tab.path.split('/').at(-1)}, disk) }
+        catch (error) { if (generation === workspaceGeneration) transitionError = errorMessage(error, 'Не удалось открыть вкладку') }
+      }
+      if (generation === workspaceGeneration && requestToken === noteRequestToken) { workspaceReady = true; warnIfNeeded(createWorkspace(), workspace) }
+    } catch (error) {
+      if (generation === workspaceGeneration) workspaceError = errorMessage(error, 'Не удалось восстановить вкладки')
+    } finally { if (generation === workspaceGeneration) workspaceLoading = false }
+  }
+
+  async function retryWorkspace() {
+    if (!workspaceReady) {
+      try { await flushWorkspace(); capturePosition(); await restoreWorkspace() }
+      catch (error) { showSaveError(error) }
+      return
+    }
+    workspaceError = ''
+    queueSnapshot()
+    try { await writer.retry() } catch (error) { workspaceError = error.message }
+  }
+
+  $effect(() => {
+    const path = basePath
+    const setup = config?.setup_completed
+    if (mounted && path && setup) untrack(() => void restoreWorkspace())
+  })
+
+  async function commitWorkspace(next, loaded = null) {
+    capturePosition()
+    // Preserve positions captured just before switching.
+    next = { ...next, tabs: next.tabs.map(tab => {
+      const old = workspace.tabs.find(t => t.id === tab.id && t.path === tab.path)
+      return old?.position ? { ...tab, position: old.position } : tab
+    }) }
+    const before = workspace
+    workspace = next
+    const tab = next.tabs.find(t => t.id === next.active_tab_id)
+    if (tab?.type === 'note') applyLoadedNote({ id: tab.path, name: tab.path.split('/').at(-1) }, loaded)
+    else resetEditorState()
+    await tick()
+    const paths = new Set(next.tabs.filter(t => t.type === 'note').map(t => t.path))
+    for (const path of editorSessions.keys()) if (!paths.has(path)) editorSessions.delete(path)
+    warnIfNeeded(before, next)
+    queueSnapshot()
+  }
+
+  async function loadNote(node, options = {}) {
+    const token = ++noteRequestToken
+    const base = workspaceGeneration
+    const transition = beginTransition()
+    transitionError = ''
+    try {
+      await flushWorkspace()
+      if (!mounted || token !== noteRequestToken || base !== workspaceGeneration) return
+      if (activeNote?.id === node.id) { capturePosition(); queueSnapshot(); return }
+      const next = openNoteTab(workspace, node.id, options)
+      const loaded = await getNote(node.id)
+      if (!mounted || token !== noteRequestToken || base !== workspaceGeneration) return
+      await flushWorkspace()
+      if (token !== noteRequestToken) return
+      await commitWorkspace(next, loaded)
+    } catch (error) {
+      if (mounted && token === noteRequestToken) {
+        if (workspaceFlushFailures.has(error)) showSaveError(error)
+        else transitionError = errorMessage(error, 'Не удалось открыть заметку')
+      }
+    } finally { endTransition(transition) }
+  }
+
+  async function selectTab(id) {
+    const tab = workspace.tabs.find(t => t.id === id)
+    if (!tab || (id === workspace.active_tab_id && (tab.type === 'search' || activeNote?.id === tab.path))) return
+    if (tab.type === 'note') return loadNote({id:tab.path}, {newTab:true})
+    return openSearch()
+  }
+
+  async function closeWorkspaceTab(id) {
+    if (workspace.tabs.find(t => t.id === id)?.pinned) return
+    capturePosition()
+    const next = removeTab(workspace, id)
+    if (next === workspace) return
+    if (id !== workspace.active_tab_id) {
+      capturePosition(); workspace = next; queueSnapshot();
+      await tick();
+      const paths = new Set(workspace.tabs.filter(t => t.type === 'note').map(t => t.path));
+      for (const path of editorSessions.keys()) if (!paths.has(path)) editorSessions.delete(path);
+      return
+    }
+    const generation = workspaceGeneration
+    const token = ++noteRequestToken
+    const transition = beginTransition()
+    try {
+      if (id === workspace.active_tab_id) await flushWorkspace()
+      const tab = next.tabs.find(t => t.id === next.active_tab_id)
+      const loaded = tab?.type === 'note' ? await getNote(tab.path) : null
+      if (!mounted || generation !== workspaceGeneration || token !== noteRequestToken) return
+      await commitWorkspace(next, loaded)
+    } catch (error) { transitionError = errorMessage(error, 'Не удалось закрыть вкладку') }
+    finally { endTransition(transition) }
+  }
+
+  function pinWorkspaceTab(id) { capturePosition(); workspace = togglePin(workspace, id); queueSnapshot() }
 
   function readLoadedNote(note) {
     return readNoteResponse(note)
@@ -352,7 +505,10 @@
     const stale = staleNote
     if (!stale || activeNote?.id !== stale.noteId) return
     if (stale.diskMissing) {
-      resetEditorState()
+      const next = removeTabs(workspace, stale.noteId)
+      const tab = next.tabs.find(t => t.id === next.active_tab_id)
+      const disk = tab?.type === 'note' ? await getNote(tab.path) : null
+      await commitWorkspace(next, disk)
       return
     }
     applyLoadedNote(activeNote, { content: stale.diskContent, revision: stale.diskRevision })
@@ -416,7 +572,8 @@
       }
       if (!mounted || staleNote || stalePending) return
     }
-    await notesWorkspace.refreshTree?.()
+    const refreshedTree = await notesWorkspace.refreshTree?.()
+    if (mounted && config?.current_base === baseName) await reconcileTabs(refreshedTree)
     if (!mounted || config?.current_base !== baseName) return
 
     const activePaths = batches.flatMap((batch) => batch.paths)
@@ -444,6 +601,33 @@
     }
     while (processedChangedPathBuckets.size > 128) {
       processedChangedPathBuckets.delete(processedChangedPathBuckets.keys().next().value)
+    }
+  }
+
+  async function reconcileTabs(nodes) {
+    if (!Array.isArray(nodes)) return
+    const generation = workspaceGeneration
+    const requestToken = noteRequestToken
+    const paths = new Set()
+    function visit(list) { for (const n of list) { if (n.type === 'dir') visit(n.children ?? []); else paths.add(n.id) } }
+    visit(nodes)
+    let next = workspace
+    for (const tab of workspace.tabs) if (tab.type === 'note' && !paths.has(tab.path)) {
+      if (activeNote?.id === tab.path && (dirty || staleNote)) { if (!staleNote) await stageStaleNote(tab.path); continue }
+      next = removeTabs(next, tab.path)
+    }
+    if (generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+    if (next !== workspace) {
+      if (next.active_tab_id === workspace.active_tab_id) {
+        capturePosition(); workspace = { ...next, tabs: next.tabs.map(t => workspace.tabs.find(old => old.id === t.id) ?? t) }
+        for (const path of editorSessions.keys()) if (!paths.has(path)) editorSessions.delete(path)
+        queueSnapshot()
+      } else {
+        const tab = next.tabs.find(t => t.id === next.active_tab_id)
+        const disk = tab?.type === 'note' ? await getNote(tab.path) : null
+        if (generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+        await commitWorkspace(next, disk)
+      }
     }
   }
 
@@ -526,34 +710,37 @@
     return activeId === id || activeId?.startsWith(`${id}/`)
   }
 
-  async function mutateNote(id, request) {
-    if (!affectsActiveNote(id)) return request()
-
+  async function mutateNode(id, newName = null) {
+    const generation = workspaceGeneration
+    const requestToken = ++noteRequestToken
     const transition = beginTransition()
-    transitionError = ''
-
     try {
-      try {
-        await flushWorkspace()
-      } catch (error) {
-        if (mounted && saveStatus !== 'error') showSaveError(error)
-        throw error
+      const affected = affectsActiveNote(id)
+      if (affected) await flushWorkspace()
+      if (!mounted || generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+      capturePosition()
+      const result = newName === null ? await deleteNote(id) : await renameNote(id, newName)
+      if (!mounted || generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+      const target = id.includes('/') ? id.slice(0, id.lastIndexOf('/') + 1) + newName : newName
+      const previous = workspace
+      const next = newName === null ? removeTabs(workspace, id) : renameTabs(workspace, id, result?.id ?? target)
+      for (const tab of previous.tabs) {
+        if (tab.type !== 'note' || !(tab.path === id || tab.path.startsWith(id + '/'))) continue
+        const cached = editorSessions.get(tab.path)
+        if (newName !== null && cached) editorSessions.set((result?.id ?? target) + tab.path.slice(id.length), cached)
       }
-
-      await request()
-      if (mounted) resetEditorState()
-    } finally {
-      endTransition(transition)
-    }
+      if (affected) {
+        const tab = next.tabs.find(t => t.id === next.active_tab_id)
+        const disk = tab?.type === 'note' ? await getNote(tab.path) : null
+        if (!mounted || generation !== workspaceGeneration || requestToken !== noteRequestToken) return
+        await commitWorkspace(next, disk)
+      } else { workspace = next; queueSnapshot(); for (const tab of previous.tabs) if (!next.tabs.some(t => t.path === tab.path)) editorSessions.delete(tab.path) }
+      return result
+    } finally { endTransition(transition) }
   }
 
-  function renameNode(id, newName) {
-    return mutateNote(id, () => renameNote(id, newName))
-  }
-
-  function deleteNode(id) {
-    return mutateNote(id, () => deleteNote(id))
-  }
+  function renameNode(id, newName) { return mutateNode(id, newName) }
+  function deleteNode(id) { return mutateNode(id) }
 
   async function saveNow() {
     if (!activeNote || staleNote || stalePending) return
@@ -567,57 +754,42 @@
   }
 
   async function openSearch() {
+    const generation = workspaceGeneration
+    const requestToken = ++noteRequestToken
     const transition = beginTransition()
     searchError = ''
     try {
       await flushWorkspace()
-      if (mounted && !conflictWorkspaceActive) {
-        notesWorkspace?.rememberSearchPosition?.()
-        screen = 'search'
-      }
-    } catch (error) {
-      showSaveError(error)
-    } finally {
-      endTransition(transition)
-    }
+      if (mounted && generation === workspaceGeneration && requestToken === noteRequestToken && !conflictWorkspaceActive) await commitWorkspace(searchTab(workspace))
+    } catch (error) { if (generation === workspaceGeneration && requestToken === noteRequestToken) showSaveError(error) }
+    finally { endTransition(transition) }
   }
 
   async function openSearchResult(item, query, scope) {
     const token = ++noteRequestToken
-    const base = currentBase
+    const base = workspaceGeneration
     const transition = beginTransition()
-    let transitionEnded = false
     searchError = ''
     try {
       await flushWorkspace()
-      if (!mounted || token !== noteRequestToken || currentBase !== base || conflictWorkspaceActive) return
       const result = await locateSearchResult({ q: query, scope, id: item.id })
-      if (!mounted || token !== noteRequestToken || currentBase !== base || screen !== 'search' || conflictWorkspaceActive) return
+      if (!mounted || token !== noteRequestToken || base !== workspaceGeneration || !searching || conflictWorkspaceActive) return
       if (result.id !== item.id) throw new Error('Результат поиска изменился')
       sourceRangeToEditor(result.content, result.first_match)
-      await flushWorkspace()
-      if (!mounted || token !== noteRequestToken || currentBase !== base || screen !== 'search' || conflictWorkspaceActive) return
-      if (activeNote?.id !== result.id || noteRevision !== result.revision || markdownContent !== result.content) {
-        applyLoadedNote({ id: result.id, name: result.name }, result)
-      }
-      screen = 'editor'
-      // Make the destination focusable before CodeMirror restores selection.
+      await commitWorkspace(openNoteTab(workspace, result.id, {fromSearch:true}), result)
       endTransition(transition)
-      transitionEnded = true
       await tick()
       await notesWorkspace?.selectSearchMatch?.(result.content, result.first_match)
-    } catch (error) {
-      if (mounted && token === noteRequestToken) searchError = errorMessage(error, 'Не удалось открыть результат')
-    } finally {
-      if (!transitionEnded) endTransition(transition)
-    }
+    } catch (error) { if (mounted) searchError = errorMessage(error, 'Не удалось открыть результат') }
+    finally { endTransition(transition) }
   }
 
-  async function openSettings() {
+  async function openSettings(section = 'bases') {
+    settingsSection = typeof section === 'string' ? section : 'bases'
     const transition = beginTransition()
     try {
       await openSettingsSafely({
-        flush: flushWorkspace,
+        flush: async () => { await flushWorkspace(); capturePosition(); queueSnapshot(); await writer?.flush().catch(() => {}) },
         open: () => {
           if (mounted) screen = 'settings'
         },
@@ -633,7 +805,7 @@
     const preserveConflictDraft = conflictWorkspaceActive
     await switchBaseSafely({
       name,
-      flush: conflictWorkspaceActive ? () => {} : flushPendingSave,
+      flush: async () => { if (!conflictWorkspaceActive) await flushWorkspace(); capturePosition(); queueSnapshot(); await writer?.flush().catch(() => {}); baseSessions.set(basePath, {workspace,editorSessions,activeNote,noteRevision,markdownContent,dirty,staleNote}) },
       switchRequest: switchBase,
       commit: (savedConfig) => {
         if (!mounted) return
@@ -705,9 +877,15 @@
         gitPollError = error ? errorMessage(error, 'Не удалось получить статус Git') : ''
       },
     })
+    preferencesRequest = getWorkspacePreferences().then(value => { if (value) preferences = value }).catch(() => {})
+    const pagehide = () => { pageLeaving = true; capturePosition(); queueSnapshot() }
+    window.addEventListener('pagehide', pagehide)
     void loadApplication()
 
     return () => {
+      window.removeEventListener('pagehide', pagehide)
+      clearTimeout(positionTimer)
+      clearTimeout(warningTimer)
       mounted = false
       loadToken += 1
       noteRequestToken += 1
@@ -722,6 +900,12 @@
 </script>
 
 <div class="min-h-screen w-full">
+  {#if workspaceError}
+    <div role="alert" class="fixed z-50 top-2 right-2 max-w-lg rounded border border-amber-400 bg-amber-50 p-3 text-sm">{workspaceError} <button type="button" class="underline" onclick={retryWorkspace}>Повторить</button></div>
+  {/if}
+  {#if warning}
+    <div role="status" class="fixed z-50 right-4 bottom-10 max-w-md rounded-lg bg-slate-800 p-4 text-sm text-white shadow-lg">Открыто много заметок — это может увеличить расход памяти и замедлить работу. Порог предупреждения можно изменить в <button type="button" class="underline" onclick={() => openSettings('workspace')}>настройках</button>.</div>
+  {/if}
   {#if screen === 'loading'}
     <main role="status" class="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-100 text-slate-700">
       <svg class="h-8 w-8 animate-spin text-blue-600" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -758,6 +942,15 @@
     {:else}
       <NotesWorkspace
         visible={screen === 'editor'}
+        {workspace}
+        {editorSessions}
+        onPositionChange={positionChanged}
+        onActivateTab={selectTab}
+        onCloseTab={closeWorkspaceTab}
+        onPinTab={pinWorkspaceTab}
+        onOpenNewTab={(node) => loadNote(node, {newTab:true})}
+        onRefreshTree={reconcileTabs}
+        {searching}
         bind:this={notesWorkspace}
         {activeNote}
         bind:content={markdownContent}
@@ -767,7 +960,7 @@
         gitStatus={activeGitStatus}
         gitSyncBusy={gitBusyBase !== ''}
         gitSyncError={gitActionErrors[config?.current_base] || ''}
-        {transitioning}
+        transitioning={transitioning || workspaceLoading}
         error={transitionError}
         onSelectNote={loadNote}
         onRenameNote={renameNode}
@@ -777,11 +970,19 @@
         onOpenSettings={openSettings}
         onGitSync={runGitSync}
         onResumeGit={resumeGitSync}
-      />
+      >
+        {#snippet searchPanel()}
+          {#key basePath}
+            <SearchWorkspace active={searching && screen === 'editor'} embedded={true} initialState={workspace.search} onStateChange={searchChanged} baseName={currentBase?.name ?? ''} busy={transitioning} error={searchError} onSelect={openSearchResult} />
+          {/key}
+        {/snippet}
+      </NotesWorkspace>
     {/if}
   {:else if screen === 'settings'}
     <SettingsWorkspace
       {config}
+      initialSection={settingsSection}
+      onWorkspacePreferencesChange={(value) => preferences = value}
       gitStatuses={gitStatuses}
       {gitPollError}
       {gitBusyBase}
@@ -794,14 +995,7 @@
     />
   {/if}
 
-  {#if currentBase}
-      {#key currentBase?.path}
-        <div hidden={screen !== 'search' || conflictWorkspaceActive} inert={screen !== 'search' || conflictWorkspaceActive}>
-          <SearchWorkspace active={screen === 'search' && !conflictWorkspaceActive} baseName={currentBase?.name ?? ''} busy={transitioning} error={searchError}
-            onBack={async () => { noteRequestToken += 1; screen = 'editor'; await tick(); notesWorkspace?.restoreSearchPosition?.(); notesWorkspace?.focusSearch?.() }} onSelect={openSearchResult} />
-        </div>
-      {/key}
-  {/if}
+
 </div>
 
 {#if screen === 'editor' && !conflictWorkspaceActive}

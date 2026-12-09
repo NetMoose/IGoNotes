@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ func (f *LockedFile) Close() error {
 }
 
 type NoteService struct {
+	workspaceToken   string
 	repo             noteRepository
 	coordinator      *BaseOperationCoordinator
 	basePath         string
@@ -74,6 +76,7 @@ func NewNoteService(repo noteRepository, basePath string, coordinator *BaseOpera
 		panic("service.NewNoteService: nil BaseOperationCoordinator")
 	}
 	service := &NoteService{
+		workspaceToken:  rand.Text(),
 		repo:            repo,
 		coordinator:     coordinator,
 		basePath:        basePath,
@@ -359,6 +362,7 @@ func (s *NoteService) prepareBaseSwitchLocked(target string) (*baseSwitchCandida
 }
 
 func (s *NoteService) publishBaseSwitchLocked(candidate *baseSwitchCandidate) {
+	s.workspaceToken = rand.Text()
 	oldRoot := s.baseRoot
 	s.basePath = candidate.path
 	s.conflictBasePath = candidate.conflictBasePath

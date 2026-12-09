@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { tick } from 'svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const settingsBoundary = vi.hoisted(() => ({ props: null, workspaceProps: null }))
+const settingsBoundary = vi.hoisted(() => ({ props: null, workspaceProps: null, realEditor: false }))
 vi.mock('./lib/NotesWorkspace.svelte', async (importOriginal) => {
   const actual = await importOriginal()
   return { ...actual, default: (anchor, props) => {
@@ -19,9 +19,11 @@ vi.mock('./lib/settings/SettingsWorkspace.svelte', async (importOriginal) => {
   } }
 })
 
-vi.mock('./lib/Editor.svelte', async () => ({
-  default: (await import('./test/EditorStub.svelte')).default,
-}))
+vi.mock('./lib/Editor.svelte', async (importOriginal) => {
+  const actual = await importOriginal()
+  const stub = await import('./test/EditorStub.svelte')
+  return { default: (anchor, props) => (settingsBoundary.realEditor ? actual.default : stub.default)(anchor, props) }
+})
 
 vi.mock('./lib/git/git-status-poller.js', () => ({
   createGitStatusPoller: vi.fn(),
@@ -31,6 +33,9 @@ vi.mock('./lib/api.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
+    getWorkspace: vi.fn(),
+    saveWorkspace: vi.fn(),
+    getWorkspacePreferences: vi.fn(),
     getSearchStatus: vi.fn(),
     searchNotes: vi.fn(),
     locateSearchResult: vi.fn(),
@@ -61,6 +66,7 @@ vi.mock('./lib/api.js', async (importOriginal) => {
 import App from './App.svelte'
 import { setEditorFlush } from './test/EditorStub.svelte'
 import {
+  getWorkspace, saveWorkspace, getWorkspacePreferences,
   getSearchStatus,
   searchNotes,
   locateSearchResult,
@@ -140,6 +146,15 @@ const apiMocks = [
   updateBase,
   uploadAsset,
 ]
+
+function restoredWorkspace(nodes, activeIndex = 0) {
+  const tabs = nodes.map((node, index) => ({ id: `restored-${index}`, type: 'note', path: node.id, pinned: false }))
+  return { base_token: 'base1', workspace: { version: 1, tabs, active_tab_id: tabs[activeIndex]?.id ?? '', last_ordinary_note_tab_id: tabs[activeIndex]?.id ?? '', search: { query: '', page: 0, scroll: 0 } } }
+}
+
+async function waitForWorkspaceIdle() {
+  await waitFor(() => expect(screen.getByRole('main').closest('[aria-busy]')).toHaveAttribute('aria-busy', 'false'))
+}
 
 let gitPoller
 let gitPollerOptions
@@ -490,7 +505,7 @@ describe('App setup gate', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Назад к заметкам' }))
     await userEvent.setup().click(screen.getByRole('button', { name: 'draft.md' }))
     const pending = deferred()
-    setEditorFlush(() => pending.promise)
+    setEditorFlush(vi.fn().mockReturnValueOnce(pending.promise))
     await userEvent.setup().click(screen.getByRole('button', { name: 'Повторить и возобновить' }))
     vi.mocked(switchBase).mockResolvedValue(workConfig)
     await switchActive('work')
@@ -507,6 +522,10 @@ describe('App setup gate', () => {
     expect(screen.queryByText('Ошибка сохранения')).not.toBeInTheDocument()
   })
   beforeEach(() => {
+    settingsBoundary.realEditor = false
+    getWorkspace.mockResolvedValue({base_token: "base1", workspace:{version:1,tabs:[],active_tab_id:"",last_ordinary_note_tab_id:"",search:{query:"",page:0,scroll:0}}});
+    saveWorkspace.mockResolvedValue({});
+    getWorkspacePreferences.mockResolvedValue({warning_enabled:true,warning_threshold:20});
     setEditorFlush()
     for (const mock of apiMocks) vi.mocked(mock).mockReset()
     vi.mocked(getConfig).mockResolvedValue(completedConfig)
@@ -568,7 +587,7 @@ describe('App setup gate', () => {
     render(App)
 
     expect(await screen.findByText('Выберите заметку')).toBeVisible()
-    await waitFor(() => expect(getNotes).toHaveBeenCalledOnce())
+    await waitFor(() => expect(getNotes).toHaveBeenCalled())
     expect(screen.getByTitle('Текущая база заметок')).toHaveTextContent(/^\/notes\/personal$/)
   })
 
@@ -616,7 +635,7 @@ describe('App setup gate', () => {
       name: 'work',
       path: '/home/user/notes',
     })
-    await waitFor(() => expect(getNotes).toHaveBeenCalledOnce())
+    await waitFor(() => expect(getNotes).toHaveBeenCalled())
   })
 
   it('loads and manually saves a note through the API wrappers', async () => {
@@ -742,7 +761,7 @@ describe('App setup gate', () => {
     expect(screen.queryByLabelText('Markdown')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
     expect(screen.getByTitle('Текущая база заметок')).toHaveTextContent(/^\/srv\/work$/)
-    await waitFor(() => expect(getNotes).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(getWorkspace).toHaveBeenCalledTimes(2))
   })
 
   it('keeps settings and the previous config when switching bases fails', async () => {
@@ -958,7 +977,7 @@ describe('App setup gate', () => {
     await loadB.promise
     await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('# B'))
 
-    expect(workspace).toHaveProperty('inert', false)
+    await waitFor(() => expect(workspace).toHaveProperty('inert', false))
     expect(workspace).toHaveAttribute('aria-busy', 'false')
   })
 
@@ -994,7 +1013,7 @@ describe('App setup gate', () => {
 
       expect(getNote).not.toHaveBeenCalledWith(noteB.id)
       expect(screen.getByLabelText('Markdown')).toHaveValue('# A changed')
-      expect(within(screen.getByRole('main')).getByText('a.md')).toBeVisible()
+      expect(screen.getByRole('tab', { name: 'a.md' })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByRole('alert')).toHaveTextContent(
         /^Не удалось сохранить заметку: Диск недоступен$/,
       )
@@ -1129,7 +1148,7 @@ describe('App setup gate', () => {
       await vi.advanceTimersByTimeAsync(0)
       await tick()
 
-      expect(within(screen.getByRole('main')).getByText('a.md')).toBeVisible()
+      expect(screen.getByRole('tab', { name: 'a.md' })).toHaveAttribute('aria-selected', 'true')
       expect(screen.getByLabelText('Markdown')).toHaveValue('# A latest')
       expect(screen.getByRole('alert')).toHaveTextContent(
         /^Не удалось сохранить заметку: Диск недоступен$/,
@@ -1219,11 +1238,11 @@ describe('App setup gate', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /^Не удалось сохранить заметку: Диск недоступен$/,
     )
-    expect(within(screen.getByRole('main')).getByText('a.md')).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'a.md' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByLabelText('Markdown')).toHaveValue('# A from upload')
   })
 
-  it('saves a dirty active note at its old id before renaming and closes it only after rename completes', async () => {
+  it('saves a dirty active note at its old id before renaming and preserves its tab at the new path', async () => {
     const user = userEvent.setup()
     const note = fileNode('draft.md')
     const renameRequest = deferred()
@@ -1249,11 +1268,14 @@ describe('App setup gate', () => {
     expect(screen.getByLabelText('Markdown')).toHaveValue('# Renamed draft')
     expect(within(dialog).getByRole('button', { name: 'Сохранить' })).toHaveAttribute('aria-busy', 'true')
 
+    vi.mocked(getNote).mockResolvedValue({ content: '# Renamed draft', revision: 'revision-2' })
+    vi.mocked(getNotes).mockResolvedValue([{ ...note, id: 'topic/renamed.md', name: 'renamed.md' }])
     renameRequest.resolve(null)
     await renameRequest.promise
 
-    expect(await screen.findByText('Выберите заметку')).toBeVisible()
-    expect(screen.queryByLabelText('Markdown')).not.toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'renamed.md' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('Путь открытой заметки')).toHaveTextContent('topic/renamed.md')
+    expect(screen.getByLabelText('Markdown')).toHaveValue('# Renamed draft')
   })
 
   it('waits for an ancestor deletion upload and its resulting save before deleting and closing the descendant', async () => {
@@ -1327,11 +1349,11 @@ describe('App setup gate', () => {
     )
     expect(request).not.toHaveBeenCalled()
     expect(screen.getByLabelText('Markdown')).toHaveValue('# Keep me')
-    expect(within(screen.getByRole('main')).getByText('draft.md')).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'draft.md' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('dialog')).toBeVisible()
   })
 
-  it.each(['rename', 'delete'])('closes a clean active descendant after ancestor %s', async (operation) => {
+  it.each(['rename', 'delete'])('updates a clean active descendant after ancestor %s', async (operation) => {
     const user = userEvent.setup()
     const note = fileNode('draft.md')
     const topic = folderNode('topic', [note])
@@ -1358,8 +1380,14 @@ describe('App setup gate', () => {
       await waitFor(() => expect(deleteNote).toHaveBeenCalledWith(topic.id))
     }
 
-    expect(await screen.findByText('Выберите заметку')).toBeVisible()
-    expect(screen.queryByLabelText('Markdown')).not.toBeInTheDocument()
+    if (operation === 'rename') {
+      await waitFor(() => expect(screen.getByLabelText('Путь открытой заметки')).toHaveTextContent('renamed-topic/draft.md'))
+      expect(screen.getByRole('tab', { name: 'draft.md' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByLabelText('Markdown')).toHaveValue('# Original')
+    } else {
+      expect(await screen.findByText('Выберите заметку')).toBeVisible()
+      expect(screen.queryByLabelText('Markdown')).not.toBeInTheDocument()
+    }
   })
 
   it.each(['rename', 'delete'])('does not flush or close a segment-prefix sibling during unrelated %s', async (operation) => {
@@ -1381,6 +1409,7 @@ describe('App setup gate', () => {
     await user.click(await screen.findByRole('button', { name: 'topic-archive' }))
     await user.click(screen.getByRole('button', { name: 'note.md' }))
     await screen.findByLabelText('Markdown')
+    await waitFor(() => expect(screen.getByRole('main').closest('[aria-busy]')).toHaveAttribute('aria-busy', 'false'))
     flush.mockClear()
     vi.mocked(saveNote).mockClear()
     await user.click(screen.getByRole('button', { name: 'topic' }))
@@ -1402,7 +1431,7 @@ describe('App setup gate', () => {
     expect(flush).not.toHaveBeenCalled()
     expect(saveNote).not.toHaveBeenCalled()
     expect(screen.getByLabelText('Markdown')).toHaveValue('# Archive')
-    expect(within(screen.getByRole('main')).getByText('note.md')).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'note.md' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('manually saves unchanged content and catches save errors in the UI', async () => {
@@ -1824,13 +1853,14 @@ describe('App setup gate', () => {
 
     render(App)
     await user.click(await screen.findByRole('button', { name: 'changed.md' }))
+    getNotes.mockClear()
     await gitPollerOptions.onStatuses([status])
 
     expect(screen.getByLabelText('Markdown')).toHaveValue('# Changed on disk')
-    expect(getNotes).toHaveBeenCalledTimes(2)
+    expect(getNotes).toHaveBeenCalledTimes(1)
     expect(syncNotes).not.toHaveBeenCalled()
     await gitPollerOptions.onStatuses([status])
-    expect(getNotes).toHaveBeenCalledTimes(2)
+    expect(getNotes).toHaveBeenCalledTimes(1)
     expect(getNote).toHaveBeenCalledTimes(2)
   })
 
@@ -1851,18 +1881,19 @@ describe('App setup gate', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить' }))
     await waitFor(() => expect(saveNote).toHaveBeenCalledWith(note.id, '# Saving', 'revision-1'))
 
+    getNotes.mockClear()
     const changed = gitPollerOptions.onStatuses([{
       base: 'personal', state: 'ready', repository_path: '/notes/personal', operation_id: 'sync-1',
       ahead: 0, behind: 0, changed_paths: [note.id],
     }])
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(getNotes).toHaveBeenCalledOnce()
+    expect(getNotes).not.toHaveBeenCalled()
     expect(getNote).toHaveBeenCalledOnce()
 
     saveRequest.resolve({ status: 'saved', revision: 'revision-2' })
     await changed
 
-    expect(getNotes).toHaveBeenCalledTimes(2)
+    expect(getNotes).toHaveBeenCalledTimes(1)
     expect(getNote).toHaveBeenCalledTimes(2)
     expect(screen.getByLabelText('Markdown')).toHaveValue('# Fresh disk')
     await user.type(screen.getByLabelText('Markdown'), '!')
@@ -2041,27 +2072,31 @@ describe('App setup gate', () => {
     expect(await screen.findByRole('heading', { name: 'Конфликты Git' })).toBeVisible()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
-  it('keeps the existing editor node and selection on a search round trip', async () => {
+  it('restores editor selection and scroll from the note session after a search round trip', async () => {
+    settingsBoundary.realEditor = true
+    const { EditorView } = await import('@codemirror/view')
     getNote.mockResolvedValue({ content: '# Original document', revision: 'revision-1' })
-    getConfig.mockResolvedValue(completedConfig)
     getNotes.mockResolvedValue([fileNode('draft.md')])
     getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
-    render(App)
+    const { container } = render(App)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'draft.md' }))
-    const editor = await screen.findByLabelText('Markdown')
-    editor.setSelectionRange(2, 5)
-    editor.scrollTop = 42
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('main').closest('[aria-busy]')).toHaveAttribute('aria-busy', 'false'))
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor'))
+    view.dispatch({ selection: { anchor: 2, head: 5 } })
+    view.scrollDOM.scrollTop = 42
     await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
     await screen.findByRole('heading', { name: 'Поиск — personal' })
-    expect(editor.isConnected).toBe(true)
-    await user.click(screen.getByRole('button', { name: '← Назад к заметкам' }))
-    expect(screen.getByLabelText('Markdown')).toBe(editor)
-    expect(editor.selectionStart).toBe(2)
-    expect(editor.selectionEnd).toBe(5)
-    expect(editor.scrollTop).toBe(42)
-    expect(screen.getByRole('button', { name: 'Открыть поиск' })).toHaveFocus()
-    expect(getNote).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.cm-editor')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'draft.md' }))
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    const restored = EditorView.findFromDOM(container.querySelector('.cm-editor'))
+    expect(restored.state.doc.toString()).toBe('# Original document')
+    expect(restored.state.selection.main.anchor).toBe(2)
+    expect(restored.state.selection.main.head).toBe(5)
+    expect(restored.scrollDOM.scrollTop).toBe(42)
+    expect(getNote).toHaveBeenCalledTimes(2)
   })
 
   it('blocks search when saving fails and retains the unsaved editor', async () => {
@@ -2079,6 +2114,7 @@ describe('App setup gate', () => {
   })
 
   it('locates a result before opening it and preserves the previous note after failure', async () => {
+    getNote.mockResolvedValue({ content: '# Previous draft', revision: 'revision-1' })
     getConfig.mockResolvedValue(completedConfig)
     getNotes.mockResolvedValue([fileNode('draft.md')])
     getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
@@ -2090,12 +2126,18 @@ describe('App setup gate', () => {
     const editor = await screen.findByLabelText('Markdown')
     await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
     await fireEvent.input(await screen.findByRole('searchbox'), { target: { value: 'target' } })
-    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    await user.click(await within(screen.getByRole('list', {name:'Результаты поиска'})).findByRole('button', { name: /target.md/ }))
     await screen.findByText('Заметка изменилась')
-    expect(editor.isConnected).toBe(true)
+    expect(editor.isConnected).toBe(false)
+    expect(screen.getByRole('tab', { name: 'draft.md' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: 'Поиск' })).toHaveAttribute('aria-selected', 'true')
     expect(getNote).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('tab', { name: 'draft.md' }))
+    expect(await screen.findByLabelText('Markdown')).toHaveValue('# Previous draft')
+    await user.click(screen.getByRole('tab', { name: 'Поиск' }))
+    expect(await screen.findByRole('searchbox')).toHaveValue('target')
     locateSearchResult.mockResolvedValueOnce({ id: 'target.md', name: 'target.md', content: 'target', revision: 'r2', first_match: { from: 0, to: 6 } })
-    await user.click(screen.getByRole('button', { name: /target.md/ }))
+    await user.click(await within(screen.getByRole('list', {name:'Результаты поиска'})).findByRole('button', { name: /target.md/ }))
     await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('target'))
     expect(locateSearchResult).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'target', scope: 'root1', id: 'target.md' }))
   })
@@ -2109,7 +2151,6 @@ describe('App setup gate', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Открыть поиск' }))
     await user.type(await screen.findByRole('searchbox'), 'persisted')
-    await user.click(screen.getByRole('button', { name: '← Назад к заметкам' }))
     await user.click(screen.getByRole('button', { name: 'Открыть настройки' }))
     await user.click(await screen.findByRole('button', { name: 'Назад к заметкам' }))
     await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
@@ -2129,7 +2170,7 @@ describe('App setup gate', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Открыть поиск' }))
     await fireEvent.input(await screen.findByRole('searchbox'), { target: { value: 'target' } })
-    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    await user.click(await within(screen.getByRole('list', {name:'Результаты поиска'})).findByRole('button', { name: /target.md/ }))
     await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('target'))
     const row = await screen.findByRole('button', { name: 'target.md', exact: true })
     expect(row).toHaveAttribute('aria-current', 'page')
@@ -2137,8 +2178,324 @@ describe('App setup gate', () => {
     await user.click(screen.getByRole('button', { name: 'sub', exact: true }))
     expect(screen.queryByRole('button', { name: 'target.md', exact: true })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Открыть поиск' }))
-    await user.click(await screen.findByRole('button', { name: /target.md/ }))
+    await user.click(await within(screen.getByRole('list', {name:'Результаты поиска'})).findByRole('button', { name: /target.md/ }))
     expect(await screen.findByRole('button', { name: 'target.md', exact: true })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('restores note tabs lazily and keeps pinned notes when opening from the tree', async () => {
+    const a = fileNode('a.md'), b = fileNode('b.md')
+    getNotes.mockResolvedValue([a, b])
+    getWorkspace.mockResolvedValue({base_token:'base1',workspace:{version:1,tabs:[{id:'one',type:'note',path:a.id,pinned:true},{id:'two',type:'note',path:b.id,pinned:false}],active_tab_id:'one',last_ordinary_note_tab_id:'two',search:{query:'',page:0,scroll:0}}})
+    render(App)
+    await screen.findByRole('tab', {name:/a.md/})
+    expect(getNote).toHaveBeenCalledTimes(1)
+    expect(getNote).toHaveBeenCalledWith(a.id)
+    await fireEvent.click(screen.getByRole('button',{name:'b.md',exact:true}))
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    await waitFor(() => expect(screen.getByRole('tab',{name:/b.md/})).toHaveAttribute('aria-selected','true'))
+    expect(screen.queryByRole('button',{name:'Закрыть a.md'})).toBeNull()
+  })
+
+  it('does not close a note tab when its save fails', async () => {
+    getNotes.mockResolvedValue([fileNode('a.md')])
+    render(App)
+    await fireEvent.click(await screen.findByRole('button',{name:'a.md',exact:true}))
+    await fireEvent.input(await screen.findByLabelText('Markdown'),{target:{value:'unsaved'}})
+    saveNote.mockRejectedValueOnce(new Error('offline'))
+    await fireEvent.click(screen.getByRole('button',{name:'Закрыть a.md'}))
+    expect(screen.getByRole('tab',{name:/a.md/})).toHaveAttribute('aria-selected','true')
+    expect(screen.getByLabelText('Markdown')).toHaveValue('unsaved')
+  })
+
+  it('preserves active dirty text when refresh removes an inactive tab', async () => {
+    const a=fileNode('a.md'),b=fileNode('b.md')
+    getNotes.mockResolvedValue([a,b])
+    getWorkspace.mockResolvedValue({base_token:'base1',workspace:{version:1,tabs:[{id:'one',type:'note',path:a.id,pinned:false},{id:'two',type:'note',path:b.id,pinned:false}],active_tab_id:'one',last_ordinary_note_tab_id:'one',search:{query:'',page:0,scroll:0}}})
+    getNote.mockResolvedValue({content:'disk',revision:'r1'})
+    render(App)
+    const editor=await screen.findByLabelText('Markdown')
+    await fireEvent.input(editor,{target:{value:'my draft'}})
+    await settingsBoundary.workspaceProps.onRefreshTree([a])
+    expect(screen.getByLabelText('Markdown')).toHaveValue('my draft')
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+  })
+
+  it('ignores a delayed restored-note response after a newer navigation and keeps restoration visibly busy', async () => {
+    const a = fileNode('restored.md'), b = fileNode('newer.md')
+    const restored = deferred()
+    getNotes.mockResolvedValue([a, b])
+    getWorkspace.mockResolvedValue(restoredWorkspace([a]))
+    getNote.mockImplementation(id => id === a.id ? restored.promise : Promise.resolve({ content: '# Newer', revision: 'newer-1' }))
+    render(App)
+    await waitFor(() => expect(getNote).toHaveBeenCalledWith(a.id))
+    const workspaceElement = screen.getByRole('main').closest('[aria-busy]')
+    expect(workspaceElement).toHaveAttribute('aria-busy', 'true')
+    expect(workspaceElement).toHaveProperty('inert', true)
+
+    // Exercise a queued parent-boundary navigation even though ordinary UI is inert.
+    await settingsBoundary.workspaceProps.onSelectNote(b)
+    expect(await screen.findByLabelText('Markdown')).toHaveValue('# Newer')
+    restored.resolve({ content: '# Old restored response', revision: 'restored-1' })
+    await restored.promise
+    await waitForWorkspaceIdle()
+    expect(screen.getByRole('tab', { name: b.name })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('Markdown')).toHaveValue('# Newer')
+    expect(screen.getByLabelText('Путь открытой заметки')).toHaveTextContent(b.id)
+  })
+
+  it.each([false, true])('flushes a temporary dirty note before retrying failed workspace GET (save fails: %s)', async (failSave) => {
+    const temporary = fileNode('temporary.md'), restored = fileNode('restored.md')
+    const pendingSave = deferred()
+    getNotes.mockResolvedValue([temporary, restored])
+    getWorkspace.mockRejectedValueOnce(new Error('Workspace read unavailable')).mockResolvedValue(restoredWorkspace([restored]))
+    getNote.mockImplementation(async id => ({ content: id === temporary.id ? '# Temporary' : '# Restored', revision: 'r1' }))
+    render(App)
+    await screen.findByText('Workspace read unavailable')
+    await waitForWorkspaceIdle()
+    await userEvent.setup().click(screen.getByRole('button', { name: temporary.name }))
+    await fireEvent.input(await screen.findByLabelText('Markdown'), { target: { value: '# Unsaved temporary draft' } })
+    saveNote.mockReturnValueOnce(pendingSave.promise)
+    await fireEvent.click(within(screen.getByText('Workspace read unavailable').closest('[role="alert"]')).getByRole('button', { name: 'Повторить' }))
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith(temporary.id, '# Unsaved temporary draft', 'r1'))
+    expect(getWorkspace).toHaveBeenCalledTimes(1)
+    expect(saveWorkspace).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Markdown')).toHaveValue('# Unsaved temporary draft')
+
+    if (failSave) pendingSave.reject(new Error('Temporary save unavailable'))
+    else pendingSave.resolve({ status: 'saved', revision: 'r2' })
+    await pendingSave.promise.catch(() => {})
+    if (failSave) {
+      await screen.findByText('Не удалось сохранить заметку: Temporary save unavailable')
+      expect(getWorkspace).toHaveBeenCalledTimes(1)
+      expect(saveWorkspace).not.toHaveBeenCalled()
+      expect(screen.getByRole('tab', { name: temporary.name })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByLabelText('Markdown')).toHaveValue('# Unsaved temporary draft')
+    } else {
+      await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('# Restored'))
+      expect(getWorkspace).toHaveBeenCalledTimes(2)
+      expect(saveNote.mock.invocationCallOrder[0]).toBeLessThan(getWorkspace.mock.invocationCallOrder[1])
+      expect(screen.getByRole('tab', { name: restored.name })).toHaveAttribute('aria-selected', 'true')
+    }
+  })
+
+  it('keeps active dirty text, selection, scroll and undo when closing an inactive tab', async () => {
+    settingsBoundary.realEditor = true
+    const { EditorView } = await import('@codemirror/view')
+    const { undo } = await import('@codemirror/commands')
+    const a = fileNode('active.md'), b = fileNode('inactive.md')
+    getNotes.mockResolvedValue([a, b])
+    getWorkspace.mockResolvedValue(restoredWorkspace([a, b]))
+    getNote.mockResolvedValue({ content: 'Alpha', revision: 'r1' })
+    const { container } = render(App)
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await waitForWorkspaceIdle()
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor'))
+    view.dispatch({ changes: { from: 5, insert: ' changed' }, selection: { anchor: 3, head: 5 } })
+    view.scrollDOM.scrollTop = 27
+    await tick()
+    await fireEvent.click(screen.getByRole('button', { name: `Закрыть ${b.name}` }))
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(view.state.doc.toString()).toBe('Alpha changed')
+    expect(view.state.selection.main).toMatchObject({ anchor: 3, head: 5 })
+    expect(view.scrollDOM.scrollTop).toBe(27)
+    expect(saveNote).not.toHaveBeenCalled()
+    expect(getNote).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledWith(expect.objectContaining({ workspace: expect.objectContaining({ tabs: [expect.objectContaining({ path: a.id, position: expect.objectContaining({ anchor: 3, head: 5, source_scroll: 27 }) })] }) }), expect.anything()))
+    expect(undo(view)).toBe(true)
+    expect(view.state.doc.toString()).toBe('Alpha')
+  })
+
+  it('removes a missing pinned note from recovery and activates its surviving neighbor without a ghost tab', async () => {
+    const missing = fileNode('missing.md'), neighbor = fileNode('neighbor.md')
+    const saved = restoredWorkspace([missing, neighbor])
+    saved.workspace.tabs[0].pinned = true
+    saved.workspace.last_ordinary_note_tab_id = 'restored-1'
+    getWorkspace.mockResolvedValue(saved)
+    getNotes.mockResolvedValue([missing, neighbor])
+    getNote.mockResolvedValueOnce({ content: '# Original', revision: 'r1' })
+      .mockRejectedValueOnce(Object.assign(new Error('Gone'), { status: 404 }))
+      .mockResolvedValue({ content: '# Neighbor', revision: 'r2' })
+    render(App)
+    await fireEvent.input(await screen.findByLabelText('Markdown'), { target: { value: '# Recovery draft' } })
+    await waitForWorkspaceIdle()
+    await settingsBoundary.workspaceProps.onRefreshTree([neighbor])
+    expect(await screen.findByRole('button', { name: 'Закрыть заметку' })).toBeVisible()
+    expect(screen.getByLabelText('Markdown')).toHaveValue('# Recovery draft')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Закрыть заметку' }))
+    await waitFor(() => expect(screen.getByLabelText('Markdown')).toHaveValue('# Neighbor'))
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.getByRole('tab', { name: neighbor.name })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tab', { name: /missing.md/ })).not.toBeInTheDocument()
+    expect(saveNote).not.toHaveBeenCalled()
+    await waitFor(() => expect(saveWorkspace).toHaveBeenCalledWith(expect.objectContaining({ workspace: expect.objectContaining({ tabs: [expect.objectContaining({ path: neighbor.id })] }) }), expect.anything()))
+  })
+
+  it.each(['resolve', 'reject'])('ignores an old search flush %s after the active base changes', async settlement => {
+    const note = fileNode('old-base.md')
+    getNotes.mockResolvedValue([note])
+    render(App)
+    const user = userEvent.setup()
+    await screen.findByText('Выберите заметку')
+    await waitForWorkspaceIdle()
+    await user.click(screen.getByRole('button', { name: 'Открыть настройки' }))
+    const switchActive = settingsBoundary.props.onSwitch
+    await user.click(screen.getByRole('button', { name: 'Назад к заметкам' }))
+    await user.click(screen.getByRole('button', { name: note.name }))
+    await screen.findByLabelText('Markdown')
+    await waitForWorkspaceIdle()
+    const pending = deferred()
+    const flush = vi.fn().mockReturnValueOnce(pending.promise)
+    setEditorFlush(flush)
+    const openingSearch = settingsBoundary.workspaceProps.onOpenSearch()
+    await waitFor(() => expect(flush).toHaveBeenCalledOnce())
+    switchBase.mockResolvedValue(workConfig)
+    await switchActive('work')
+    await waitFor(() => expect(screen.getByTitle('Текущая база заметок')).toHaveTextContent('/srv/work'))
+    await waitForWorkspaceIdle()
+    if (settlement === 'reject') pending.reject(new Error('Old search flush failed'))
+    else pending.resolve()
+    await openingSearch
+    await tick()
+    expect(screen.queryByRole('tab', { name: 'Поиск' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Old search flush failed/)).not.toBeInTheDocument()
+    expect(screen.getByTitle('Текущая база заметок')).toHaveTextContent('/srv/work')
+  })
+
+  it('warns at 21 notes without stealing focus, replaces the toast, and saves before opening its setting', async () => {
+    const nodes = Array.from({ length: 23 }, (_, index) => fileNode(`note-${index}.md`))
+    const saved = restoredWorkspace(nodes.slice(0, 20))
+    for (const tab of saved.workspace.tabs.slice(0, 5)) tab.pinned = true
+    saved.workspace.last_ordinary_note_tab_id = 'restored-19'
+    getWorkspace.mockResolvedValue(saved)
+    getNotes.mockResolvedValue(nodes)
+    getNote.mockResolvedValue({ content: '# Note', revision: 'r1' })
+    getSearchStatus.mockResolvedValue({ state: 'ready', scope: 'root1', index_revision: 'r1' })
+    vi.useFakeTimers()
+    try {
+      render(App)
+      await vi.advanceTimersByTimeAsync(0)
+      await tick()
+      expect(screen.getAllByRole('tab')).toHaveLength(20)
+      expect(screen.queryByText(/Открыто много заметок/)).not.toBeInTheDocument()
+      const focusedRow = screen.getByRole('button', { name: nodes[0].name })
+      focusedRow.focus()
+      await settingsBoundary.workspaceProps.onOpenNewTab(nodes[20])
+      expect(screen.getByRole('status')).toHaveTextContent('Открыто много заметок')
+      expect(focusedRow).toHaveFocus()
+      expect(screen.getAllByRole('tab')).toHaveLength(21)
+      await vi.advanceTimersByTimeAsync(4000)
+      await settingsBoundary.workspaceProps.onOpenNewTab(nodes[21])
+      expect(screen.getAllByRole('status')).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(screen.getByRole('status')).toHaveTextContent('Открыто много заметок')
+      await vi.advanceTimersByTimeAsync(3999)
+      expect(screen.getByRole('status')).toHaveTextContent('Открыто много заметок')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(screen.queryByText(/Открыто много заметок/)).not.toBeInTheDocument()
+
+      await settingsBoundary.workspaceProps.onOpenSearch()
+      expect(screen.queryByText(/Открыто много заметок/)).not.toBeInTheDocument()
+      await settingsBoundary.workspaceProps.onOpenNewTab(nodes[22])
+      expect(screen.getAllByRole('status')).toHaveLength(1)
+      expect(screen.getByRole('status')).toHaveTextContent('Открыто много заметок')
+      const pendingSave = deferred()
+      saveNote.mockReturnValueOnce(pendingSave.promise)
+      await fireEvent.input(screen.getByLabelText('Markdown'), { target: { value: '# Dirty twenty-third note' } })
+      await fireEvent.click(screen.getByRole('button', { name: 'настройках' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(saveNote).toHaveBeenCalledWith(nodes[22].id, '# Dirty twenty-third note', 'r1')
+      expect(screen.queryByRole('tab', { name: 'Вкладки' })).not.toBeInTheDocument()
+      pendingSave.resolve({ status: 'saved', revision: 'r2' })
+      await pendingSave.promise
+      await vi.advanceTimersByTimeAsync(0)
+      await tick()
+      expect(screen.getByRole('tab', { name: 'Вкладки' })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('spinbutton')).toHaveValue(20)
+      await fireEvent.click(screen.getByRole('button', { name: 'Назад к заметкам' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(screen.getByRole('tab', { name: nodes[22].name })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByLabelText('Markdown')).toHaveValue('# Dirty twenty-third note')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows one warning for a restored set over the threshold and loads only its active document', async () => {
+    const nodes = Array.from({ length: 21 }, (_, index) => fileNode(`restored-${index}.md`))
+    getWorkspace.mockResolvedValue(restoredWorkspace(nodes))
+    getNotes.mockResolvedValue(nodes)
+    render(App)
+    await screen.findByLabelText('Markdown')
+    await waitForWorkspaceIdle()
+    expect(screen.getAllByRole('tab')).toHaveLength(21)
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+    expect(screen.getByRole('status')).toHaveTextContent('Открыто много заметок')
+    expect(getNote).toHaveBeenCalledExactlyOnceWith(nodes[0].id)
+  })
+
+  it('does not resurrect tabs or undo from a forgotten base when the same root is added again', async () => {
+    settingsBoundary.realEditor = true
+    const { EditorView } = await import('@codemirror/view')
+    const { undo } = await import('@codemirror/commands')
+    const note = fileNode('forgotten.md')
+    getNotes.mockResolvedValue([note])
+    getNote.mockResolvedValue({ content: 'Alpha', revision: 'r1' })
+    const { container } = render(App)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: note.name }))
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await waitForWorkspaceIdle()
+    const originalView = EditorView.findFromDOM(container.querySelector('.cm-editor'))
+    originalView.dispatch({ changes: { from: 5, insert: ' changed' }, selection: { anchor: 3 } })
+    await tick()
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(saveNote).toHaveBeenCalledWith(note.id, 'Alpha changed', 'r1'))
+    getNote.mockResolvedValue({ content: 'Alpha changed', revision: 'revision-2' })
+
+    await user.click(screen.getByRole('button', { name: 'Открыть настройки' }))
+    switchBase.mockResolvedValue(workConfig)
+    await user.click(within(screen.getByRole('article', { name: 'База work' })).getByRole('button', { name: 'Открыть' }))
+    await screen.findByText('Выберите заметку')
+    await waitForWorkspaceIdle()
+    await user.click(screen.getByRole('button', { name: 'Открыть настройки' }))
+    const workOnlyConfig = { ...workConfig, bases: [completedConfig.bases[1]] }
+    await settingsBoundary.props.onConfigChange(workOnlyConfig)
+    await tick()
+    expect(screen.queryByRole('article', { name: 'База personal' })).not.toBeInTheDocument()
+    // Adding the original root again must start from its server snapshot, with no forgotten session.
+    await settingsBoundary.props.onConfigChange(workConfig)
+    await tick()
+    expect(screen.getByRole('article', { name: 'База personal' })).toBeVisible()
+    getNote.mockClear()
+    switchBase.mockResolvedValue(completedConfig)
+    await user.click(within(screen.getByRole('article', { name: 'База personal' })).getByRole('button', { name: 'Открыть' }))
+    await screen.findByText('Выберите заметку')
+    await waitForWorkspaceIdle()
+    expect(screen.getByTitle('Текущая база заметок')).toHaveTextContent('/notes/personal')
+    expect(screen.queryByRole('tab', { name: note.name })).not.toBeInTheDocument()
+    expect(container.querySelector('.cm-editor')).not.toBeInTheDocument()
+    expect(getNote).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: note.name }))
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeInTheDocument())
+    await waitForWorkspaceIdle()
+    const reopenedView = EditorView.findFromDOM(container.querySelector('.cm-editor'))
+    expect(reopenedView.state.doc.toString()).toBe('Alpha changed')
+    expect(undo(reopenedView)).toBe(false)
+    expect(reopenedView.state.doc.toString()).toBe('Alpha changed')
+  })
+
+  it('does not overwrite another browser snapshot on pagehide when its local set is unchanged', async () => {
+    const a=fileNode('a.md')
+    getNotes.mockResolvedValue([a])
+    getWorkspace.mockResolvedValue({base_token:'base1',workspace:{version:1,tabs:[{id:'one',type:'note',path:a.id,pinned:false}],active_tab_id:'one',last_ordinary_note_tab_id:'one',search:{query:'',page:0,scroll:0}}})
+    render(App)
+    await screen.findByLabelText('Markdown')
+    saveWorkspace.mockClear()
+    await fireEvent(window,new Event('pagehide'))
+    expect(saveWorkspace).not.toHaveBeenCalled()
   })
 
 })

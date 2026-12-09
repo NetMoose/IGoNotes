@@ -49,6 +49,7 @@ type BaseRuntime interface {
 }
 
 type SettingsService struct {
+	workspaceStore WorkspaceStore
 	// Lock ordering: coordinator -> SettingsService.mu -> future NoteService.baseMu
 	// -> repository/SQLite. Dependencies must not call back into an earlier layer.
 	mu               sync.RWMutex
@@ -1055,7 +1056,17 @@ func (s *SettingsService) ForgetBase(name string) (model.SettingsResponse, error
 	if err != nil {
 		return model.SettingsResponse{}, err
 	}
+	workspaceRoot, previousWorkspace, err := s.prepareForgottenWorkspaceLocked(s.config.Bases[index], next)
+	if err != nil {
+		return model.SettingsResponse{}, err
+	}
 	if err := s.applyConfigWithGitStatusesLocked(context.Background(), next, "", changes); err != nil {
+		if workspaceRoot != "" {
+			if rollbackErr := s.workspaceStore.Write(context.Background(), workspaceRoot, previousWorkspace); rollbackErr != nil {
+				s.degraded = errors.Join(ErrRollbackFailed, err, rollbackErr)
+				return model.SettingsResponse{}, s.degraded
+			}
+		}
 		return model.SettingsResponse{}, err
 	}
 	return s.responseLocked(), nil

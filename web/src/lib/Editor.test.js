@@ -311,3 +311,133 @@ describe('Editor preview image paths and frontmatter', () => {
     expect(container.querySelector('article a')).toHaveAttribute('rel', 'noopener noreferrer')
   })
 })
+
+describe('Editor independent note sessions', () => {
+  // jsdom has no layout metrics; CodeMirror measures ranges after undo redraws.
+  beforeEach(() => {
+    Range.prototype.getClientRects = () => []
+    Range.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 })
+  })
+
+  afterEach(() => {
+    delete Range.prototype.getClientRects
+    delete Range.prototype.getBoundingClientRect
+  })
+
+  it('restores per-note undo and selection after remount without retaining old callbacks', async () => {
+    const { EditorView } = await import('@codemirror/view')
+    const { undo } = await import('@codemirror/commands')
+    const sessions = new Map()
+    const first = render(Editor, { noteId: 'a.md', content: 'Alpha', sessions })
+    const view = EditorView.findFromDOM(first.container.querySelector('.cm-editor'))
+    view.dispatch({ changes: { from: 5, insert: ' changed' }, selection: { anchor: 3 } })
+    first.unmount()
+    const second = render(Editor, { noteId: 'b.md', content: 'Beta', sessions })
+    second.unmount()
+    const restored = render(Editor, { noteId: 'a.md', content: 'Alpha changed', sessions })
+    const restoredView = EditorView.findFromDOM(restored.container.querySelector('.cm-editor'))
+    expect(restoredView.state.selection.main.anchor).toBe(3)
+    expect(undo(restoredView)).toBe(true)
+    expect(restoredView.state.doc.toString()).toBe('Alpha')
+    expect(restored.component.getPosition().anchor).toBeLessThanOrEqual(5)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Предварительный просмотр' }))
+    expect(restored.container.querySelector('article')).toHaveTextContent('Alpha')
+    expect(restored.container.querySelector('article')).not.toHaveTextContent('changed')
+  })
+
+  it('discards stale undo and clamps persisted selection on external content changes', async () => {
+    const { EditorView } = await import('@codemirror/view')
+    const { undo } = await import('@codemirror/commands')
+    const sessions = new Map()
+    const first = render(Editor, { noteId: 'a.md', content: 'Long document', sessions })
+    const view = EditorView.findFromDOM(first.container.querySelector('.cm-editor'))
+    view.dispatch({ changes: { from: 13, insert: '!' }, selection: { anchor: 14 } })
+    first.unmount()
+    const restored = render(Editor, { noteId: 'a.md', content: 'New', sessions })
+    const restoredView = EditorView.findFromDOM(restored.container.querySelector('.cm-editor'))
+    expect(restoredView.state.doc.toString()).toBe('New')
+    expect(restoredView.state.selection.main.anchor).toBe(3)
+    expect(undo(restoredView)).toBe(false)
+  })
+
+  it('captures the previous note before switching content and restores independent modes', async () => {
+    const sessions = new Map()
+    const result = render(Editor, { noteId: 'a.md', content: 'Alpha', sessions })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Предварительный просмотр' }))
+    await result.rerender({ noteId: 'b.md', content: 'Beta', sessions })
+    expect(sessions.get('a.md').state.doc.toString()).toBe('Alpha')
+    await result.rerender({ noteId: 'a.md', content: 'Alpha', sessions })
+    expect(result.container.querySelector('article')).toHaveTextContent('Alpha')
+    await result.rerender({ visible: false })
+    expect(result.container.querySelector('article')).toBeNull()
+    await result.rerender({ visible: true })
+    expect(result.container.querySelector('article')).toHaveTextContent('Alpha')
+  })
+
+  it('keeps undo isolated when switching notes in one view and resets externally replaced content', async () => {
+    const { EditorView } = await import('@codemirror/view')
+    const { undo } = await import('@codemirror/commands')
+    const sessions = new Map()
+    const result = render(Editor, { noteId: 'a.md', content: 'Alpha', sessions })
+    const view = EditorView.findFromDOM(result.container.querySelector('.cm-editor'))
+    view.dispatch({ changes: { from: 5, insert: ' changed' } })
+    await result.rerender({ noteId: 'b.md', content: 'Beta', sessions })
+    expect(undo(view)).toBe(false)
+    view.dispatch({ changes: { from: 4, insert: ' changed' } })
+    await result.rerender({ noteId: 'a.md', content: 'Alpha changed', sessions })
+    expect(undo(view)).toBe(true)
+    expect(view.state.doc.toString()).toBe('Alpha')
+    await result.rerender({ content: 'External' })
+    expect(view.state.doc.toString()).toBe('External')
+    expect(undo(view)).toBe(false)
+  })
+
+  it('restores preview scroll after image load and ignores an old note image completing later', async () => {
+    const result = render(Editor, {
+      noteId: 'a.md', content: '![image](./same.png)',
+      position: { mode: 'preview', preview_scroll: 42, source_scroll: 30 },
+    })
+    await waitFor(() => expect(result.container.querySelector('article')?.parentElement.scrollTop).toBe(42))
+    const oldImage = result.container.querySelector('article img')
+    const preview = oldImage.closest('article').parentElement
+    preview.scrollTop = 0
+    oldImage.dispatchEvent(new Event('load'))
+    expect(preview.scrollTop).toBe(42)
+    await result.rerender({ noteId: 'b.md', content: 'Beta', position: { mode: 'preview', preview_scroll: 7 } })
+    const currentPreview = result.container.querySelector('article').parentElement
+    await waitFor(() => expect(currentPreview.scrollTop).toBe(7))
+    oldImage.dispatchEvent(new Event('error'))
+    expect(currentPreview.scrollTop).toBe(7)
+  })
+
+  it('stops delayed preview scroll restoration once the user scrolls', async () => {
+    const result = render(Editor, {
+      noteId: 'a.md', content: '![image](./same.png)',
+      position: { mode: 'preview', preview_scroll: 42 },
+    })
+    await waitFor(() => expect(result.container.querySelector('article')?.parentElement.scrollTop).toBe(42))
+    const image = result.container.querySelector('article img')
+    const preview = image.closest('article').parentElement
+    preview.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+    preview.scrollTop = 90
+    image.dispatchEvent(new Event('load'))
+    expect(preview.scrollTop).toBe(90)
+  })
+
+  it('restores persisted preview and source positions and reports cursor changes', async () => {
+    const { EditorView } = await import('@codemirror/view')
+    const onPositionChange = vi.fn()
+    const result = render(Editor, {
+      noteId: 'a.md', content: 'Alpha',
+      position: { anchor: 90, head: 2, source_scroll: 30, preview_scroll: 42, mode: 'preview' },
+      onPositionChange,
+    })
+    await waitFor(() => expect(result.container.querySelector('article')).toBeInTheDocument())
+    const view = EditorView.findFromDOM(result.container.querySelector('.cm-editor'))
+    expect(view.state.selection.main.anchor).toBe(5)
+    expect(view.state.selection.main.head).toBe(2)
+    expect(result.component.getPosition().mode).toBe('preview')
+    view.dispatch({ selection: { anchor: 1 } })
+    expect(onPositionChange).toHaveBeenLastCalledWith(expect.objectContaining({ anchor: 1, head: 1 }))
+  })
+})

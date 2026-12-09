@@ -9,6 +9,24 @@ const page = { scope: 'root1', index_revision: 'r1', items: [item], has_more: fa
 beforeEach(() => { vi.clearAllMocks(); getSearchStatus.mockResolvedValue(status); searchNotes.mockResolvedValue(page) })
 async function query(text) { await fireEvent.input(screen.getByRole('searchbox'), { target: { value: text } }) }
 describe('SearchWorkspace', () => {
+  it('restores a page beyond the bounded cursor history without confusing page number with history length', async () => {
+    searchNotes.mockImplementation(async ({cursor}) => {
+      const number = Number(cursor || 0)
+      return {...page, items:[{...item,id:`page-${number}.md`,name:`page-${number}.md`}],has_more:true,next_cursor:String(number+1)}
+    })
+    const onStateChange=vi.fn()
+    render(SearchWorkspace,{active:true,embedded:true,initialState:{query:'word',page:34,scroll:0},onStateChange,onSelect:vi.fn()})
+    await screen.findByRole('button',{name:/page-34.md/})
+    expect(onStateChange).toHaveBeenLastCalledWith(expect.objectContaining({page:34}))
+  })
+  it('restores a persisted query and reports state without a fullscreen back button when embedded', async () => {
+    const onStateChange = vi.fn()
+    render(SearchWorkspace, { active:true, embedded:true, initialState:{query:'word',page:0,scroll:40}, onStateChange, onSelect:vi.fn() })
+    expect(screen.getByRole('searchbox')).toHaveValue('word')
+    await screen.findByRole('button',{name:/a.md/})
+    expect(screen.queryByRole('button',{name:/Назад к заметкам/})).toBeNull()
+    expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({query:'word',page:0}))
+  })
   it('shows the active base, skips blank input and renders snippets as safe plain text', async () => {
     const onSelect = vi.fn()
     const { container } = render(SearchWorkspace, { active: true, baseName: 'personal', onBack: vi.fn(), onSelect })

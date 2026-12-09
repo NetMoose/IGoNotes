@@ -1,0 +1,58 @@
+{
+  "browser": "158.0.8127.107",
+  "errors": [],
+  "passed": true,
+  "measurements": [
+    {
+      "count": 20,
+      "lazy": {
+        "tabs": 20,
+        "noteLoads": 1,
+        "heap": 24406054
+      },
+      "visited": {
+        "tabs": 20,
+        "heap": 25028730,
+        "switchMedianMs": 66.47912999999971,
+        "switchMaxMs": 69.03870199999983,
+        "editors": 1,
+        "longTasks": []
+      }
+    },
+    {
+      "count": 21,
+      "lazy": {
+        "tabs": 21,
+        "noteLoads": 1,
+        "heap": 16845582
+      },
+      "visited": {
+        "tabs": 21,
+        "heap": 22360876,
+        "switchMedianMs": 66.7158040000013,
+        "switchMaxMs": 76.2253270000001,
+        "editors": 1,
+        "longTasks": [
+          50
+        ]
+      }
+    },
+    {
+      "count": 50,
+      "lazy": {
+        "tabs": 50,
+        "noteLoads": 1,
+        "heap": 24655862
+      },
+      "visited": {
+        "tabs": 50,
+        "heap": 21306610,
+        "switchMedianMs": 66.73407700000098,
+        "switchMaxMs": 68.41706599999998,
+        "editors": 1,
+        "longTasks": []
+      }
+    }
+  ],
+  "corpusBytes": 2160074
+}

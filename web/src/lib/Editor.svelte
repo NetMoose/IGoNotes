@@ -1,8 +1,8 @@
 <script>
-  import { onMount, onDestroy, tick } from 'svelte';
-  import { EditorState, EditorSelection } from '@codemirror/state';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
+  import { EditorState, EditorSelection, StateEffect } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
-  import { defaultKeymap } from '@codemirror/commands';
+  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
   import { markdown } from '@codemirror/lang-markdown';
   import { languages } from '@codemirror/language-data';
   import { syntaxTree } from '@codemirror/language';
@@ -23,14 +23,102 @@
     }
   }));
 
-  let { noteId, content = $bindable() } = $props();
+  let { noteId, content = $bindable(), sessions = new Map(), position = {},
+    onPositionChange = () => {}, visible = true } = $props();
   
   let editorContainer;
   let editorView;
   let uploadId = 0;
   const pendingUploads = new Set();
   let mode = $state('edit');
-  let previewContainer;
+  let previewContainer = $state();
+  let currentNoteId;
+  let currentSessions;
+  let savedPosition = {};
+  let restoreGeneration = 0;
+  let restoring = false;
+
+  function clampPosition(value, length = Infinity) {
+    return Math.min(length, Math.max(0, Number.isFinite(value) ? value : 0));
+  }
+
+  export function getPosition() {
+    const selection = editorView?.state.selection.main;
+    return {
+      anchor: selection?.anchor ?? savedPosition.anchor ?? 0,
+      head: selection?.head ?? savedPosition.head ?? 0,
+      source_scroll: editorView?.scrollDOM.scrollTop ?? savedPosition.source_scroll ?? 0,
+      preview_scroll: previewContainer?.scrollTop ?? savedPosition.preview_scroll ?? 0,
+      mode,
+    };
+  }
+
+  export function captureSession() {
+    if (!editorView || !currentNoteId) return getPosition();
+    const nextPosition = getPosition();
+    currentSessions.set(currentNoteId, { state: editorView.state, position: nextPosition });
+    savedPosition = nextPosition;
+    return nextPosition;
+  }
+
+  function reportPosition() {
+    if (!restoring) untrack(() => {
+      savedPosition = getPosition();
+      onPositionChange(savedPosition);
+    });
+  }
+
+  async function restoreScroll() {
+    const generation = ++restoreGeneration;
+    const id = currentNoteId;
+    const target = { ...savedPosition };
+    await tick();
+    if (!editorView || generation !== restoreGeneration || id !== currentNoteId) return;
+    editorView.scrollDOM.scrollTop = clampPosition(target.source_scroll);
+    const preview = previewContainer;
+    if (!preview || !visible) return;
+    const apply = () => {
+      if (generation === restoreGeneration && id === currentNoteId && preview === previewContainer) {
+        preview.scrollTop = clampPosition(target.preview_scroll);
+      }
+    };
+    apply();
+    const cancel = () => { if (generation === restoreGeneration) ++restoreGeneration; };
+    for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      preview.addEventListener(event, cancel, { once: true, passive: true });
+    }
+    // Image dimensions can increase the scroll extent after the first layout.
+    for (const image of preview.querySelectorAll('img')) {
+      if (!image.complete) {
+        image.addEventListener('load', apply, { once: true });
+        image.addEventListener('error', apply, { once: true });
+      }
+    }
+  }
+
+  function restoreDocument(id, text, persisted, cache) {
+    restoring = true;
+    currentNoteId = id;
+    currentSessions = cache;
+    const cached = cache.get(id);
+    savedPosition = { ...(cached?.position ?? persisted) };
+    mode = savedPosition.mode === 'preview' ? 'preview' : savedPosition.mode === 'edit' ? 'edit' : mode;
+    const document = text.replace(/\r\n?/g, '\n');
+    const matching = cached?.state.doc.toString() === document;
+    const state = matching
+      ? cached.state.update({ effects: StateEffect.reconfigure.of(editorExtensions()) }).state
+      : EditorState.create({
+          doc: document,
+          selection: { anchor: clampPosition(savedPosition.anchor, document.length), head: clampPosition(savedPosition.head ?? savedPosition.anchor, document.length) },
+          extensions: editorExtensions(),
+        });
+    if (editorView) editorView.setState(state);
+    else editorView = new EditorView({ state, parent: editorContainer });
+    searchReturn = null;
+    showLinkModal = false;
+    restoring = false;
+    void restoreScroll();
+  }
   let searchReturn;
   let fileInput = $state();
   let showHeadingMenu = $state(false);
@@ -304,27 +392,28 @@
     e.target.value = '';
   }
 
-  onMount(() => {
-    const state = EditorState.create({
-      doc: content,
-      extensions: [
+  function editorExtensions() {
+    return [
         closeBrackets(),
         EditorState.languageData.of(() => [{
           closeBrackets: { brackets: ["(", "[", "{", "'", '"', "`", "*", "_", "~"] }
         }]),
-        keymap.of([...closeBracketsKeymap, ...defaultKeymap]),
+        history(),
+        keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap]),
         markdown({ codeLanguages: languages }),
         autocompletion({ override: [slashCommands] }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             content = update.state.doc.toString();
           }
+          if (update.selectionSet || update.docChanged) reportPosition();
         }),
         EditorView.theme({
           "&": { height: "100%", fontSize: "15px" },
           ".cm-scroller": { overflow: "auto" }
         }),
         EditorView.domEventHandlers({
+          scroll() { reportPosition(); },
           paste(e, view) {
             if (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length > 0) {
               const file = e.clipboardData.files[0];
@@ -351,25 +440,44 @@
             return false;
           }
         })
-      ]
-    });
+      ];
+  }
 
-    editorView = new EditorView({
-      state,
-      parent: editorContainer
+  onMount(() => {
+    restoreDocument(noteId, content, position, sessions);
+  });
+
+  $effect(() => {
+    const id = noteId;
+    const text = content;
+    const cache = sessions;
+    untrack(() => {
+      if (!editorView) return;
+      if (id !== currentNoteId || cache !== currentSessions) {
+        captureSession();
+        restoreDocument(id, text, position, cache);
+      } else if (text.replace(/\r\n?/g, '\n') !== editorView.state.doc.toString()) {
+        const previous = getPosition();
+        cache.delete(id);
+        restoreDocument(id, text, previous, cache);
+      }
     });
   });
 
   $effect(() => {
-    if (editorView && content !== editorView.state.doc.toString()) {
-       editorView.dispatch({
-         changes: {from: 0, to: editorView.state.doc.length, insert: content}
-       });
-    }
+    const shown = visible;
+    const currentMode = mode;
+    untrack(() => {
+      if (!editorView) return;
+      if (shown) void restoreScroll();
+      if (currentMode === 'edit' || currentMode === 'preview') reportPosition();
+    });
   });
 
   onDestroy(() => {
     if (editorView) {
+      captureSession();
+      ++restoreGeneration;
       editorView.destroy();
       editorView = null;
     }
@@ -627,14 +735,14 @@
         class="p-1.5 rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 {mode === 'edit' ? 'bg-white text-blue-700 shadow-sm cursor-default' : 'text-gray-500 hover:text-gray-800 cursor-pointer'}"
         title="Режим редактора"
         aria-label="Режим редактора"
-        onclick={() => mode = 'edit'}>
+        onclick={() => { savedPosition = getPosition(); mode = 'edit'; }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
       </button>
       <button 
         class="p-1.5 rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 {mode === 'preview' ? 'bg-white text-blue-700 shadow-sm cursor-default' : 'text-gray-500 hover:text-gray-800 cursor-pointer'}"
         title="Предварительный просмотр"
         aria-label="Предварительный просмотр"
-        onclick={() => mode = 'preview'}>
+        onclick={() => { savedPosition = getPosition(); mode = 'preview'; }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
       </button>
     </div>
@@ -646,9 +754,9 @@
       class="h-full w-full absolute inset-0 {mode === 'edit' ? 'block' : 'hidden'}"
     ></div>
     
-    {#if mode === 'preview'}
+    {#if visible && mode === 'preview'}
       {#key noteId}
-        <div bind:this={previewContainer} class="absolute inset-0 overflow-y-auto p-6 bg-white" onclick={handlePreviewClick} role="presentation">
+        <div bind:this={previewContainer} class="absolute inset-0 overflow-y-auto p-6 bg-white" onscroll={reportPosition} onclick={handlePreviewClick} role="presentation">
           <article class="prose max-w-4xl mx-auto">
             {@html renderMarkdown(content)}
           </article>

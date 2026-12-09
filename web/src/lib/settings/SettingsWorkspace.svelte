@@ -7,10 +7,15 @@
   import BaseCard from './BaseCard.svelte'
   import GitSettingsSection from './GitSettingsSection.svelte'
   import AboutSection from './AboutSection.svelte'
+  import WorkspaceSettingsSection from './WorkspaceSettingsSection.svelte'
   import ClipperSettingsSection from './ClipperSettingsSection.svelte'
 
   let {
     config,
+    initialSection = 'bases',
+    loadWorkspacePreferences,
+    saveWorkspacePreferences,
+    onWorkspacePreferencesChange = () => {},
     gitStatuses = [],
     gitPollError = '',
     gitBusyBase = '',
@@ -33,13 +38,14 @@
   let formError = $state(null)
   let workspaceError = $state('')
   let gitSectionBusy = $state(false)
+  let preferencesBusy = $state(false)
   let listHeading = $state()
   let panelHeading = $state()
   let active = true
 
   let bases = $derived(Array.isArray(config?.bases) ? config.bases : [])
   let existingNames = $derived(bases.map((base) => base.name))
-  let workspaceBusy = $derived(busyAction !== '' || Boolean(gitBusyBase) || gitSectionBusy)
+  let workspaceBusy = $derived(busyAction !== '' || Boolean(gitBusyBase) || gitSectionBusy || preferencesBusy)
   let baseBusyAction = $derived(workspaceBusy ? busyAction || `git:${gitBusyBase || 'section'}` : '')
 
   onDestroy(() => {
@@ -47,6 +53,7 @@
   })
 
   onMount(() => {
+    if (['bases', 'git', 'clipper', 'workspace', 'about'].includes(initialSection)) selectedTab = initialSection
     if (typeof window.matchMedia !== 'function') return
     const media = window.matchMedia('(min-width: 768px)')
     const updateOrientation = (event) => isDesktop = event.matches
@@ -71,7 +78,7 @@
 
   async function navigateTabs(event, tab) {
     if (workspaceBusy) return
-    const tabs = ['bases', 'git', 'clipper', 'about']
+    const tabs = ['bases', 'git', 'clipper', 'workspace', 'about']
     const current = tabs.indexOf(tab)
     let next = -1
     if (event.key === 'Home') next = 0
@@ -329,6 +336,20 @@
           Веб-клиппер
         </button>
         <button
+          id="settings-workspace-tab"
+          type="button"
+          role="tab"
+          aria-selected={selectedTab === 'workspace'}
+          aria-controls="settings-workspace-panel"
+          tabindex={selectedTab === 'workspace' ? 0 : -1}
+          onclick={() => selectTab('workspace')}
+          onkeydown={(event) => navigateTabs(event, 'workspace')}
+          disabled={workspaceBusy}
+          class={`shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-50 md:w-full ${selectedTab === 'workspace' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}
+        >
+          Вкладки
+        </button>
+        <button
           id="settings-about-tab"
           type="button"
           role="tab"
@@ -467,6 +488,22 @@
     >
       {#if selectedTab === 'clipper'}
         <ClipperSettingsSection />
+      {/if}
+    </div>
+    <div
+      id="settings-workspace-panel"
+      role="tabpanel"
+      aria-labelledby="settings-workspace-tab"
+      hidden={selectedTab !== 'workspace'}
+      class="min-w-0 p-4 sm:p-6 lg:p-8"
+    >
+      {#if selectedTab === 'workspace'}
+        <WorkspaceSettingsSection
+          loadPreferences={loadWorkspacePreferences}
+          savePreferences={saveWorkspacePreferences}
+          onPreferencesChange={onWorkspacePreferencesChange}
+          onBusyChange={busy => preferencesBusy = busy}
+        />
       {/if}
     </div>
     <div
